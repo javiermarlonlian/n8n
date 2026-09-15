@@ -1,0 +1,465 @@
+{
+  "name": "Herencias sin aceptar - Canarias",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7 * * *"
+            }
+          ]
+        }
+      },
+      "id": "cada-dia-07:00",
+      "name": "Cada dia 07:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -460,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Ventana de recaptura. El BOE puede incorporar un anuncio con retraso y la\n// insercion es idempotente (ON CONFLICT DO NOTHING), asi que releer unos dias\n// atras no duplica nada y cierra huecos si el flujo estuvo caido.\nconst DIAS_ATRAS = 4;\n\nconst fechas = [];\nfor (let i = 0; i < DIAS_ATRAS; i++) {\n  const d = new Date();\n  d.setUTCHours(0, 0, 0, 0);\n  d.setUTCDate(d.getUTCDate() - i);\n  if (d.getUTCDay() === 0) continue; // el BOE no publica sumario en domingo\n  const iso = d.toISOString().slice(0, 10);\n  fechas.push({ json: { fecha: iso, fechaBoe: iso.replaceAll('-', '') } });\n}\n\nreturn fechas;\n"
+      },
+      "id": "fechas-a-consultar",
+      "name": "Fechas a consultar",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -260,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://www.boe.es/datosabiertos/api/boe/sumario/{{ $json.fechaBoe }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          },
+          "timeout": 30000,
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1200
+            }
+          }
+        }
+      },
+      "id": "sumario-boe",
+      "name": "Sumario BOE",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -60,
+        300
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "notes": "Pausa de 1,2 s entre peticiones: el BOE sirve estos datos gratis."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// ===== src/normalize.js =====\n/**\n * Normalizacion de texto de boletines oficiales.\n *\n * Los edictos escriben el mismo nombre de muchas formas distintas\n * (\"D. JOSE PEREZ GARCIA\", \"PEREZ GARCIA, JOSE\", \"Jose Perez Garcia\"),\n * por lo que agrupar por cadena literal produce falsos negativos.\n * La clave de agrupacion es el conjunto ordenado de tokens del nombre.\n */\n\nconst TRATAMIENTOS = [\n\t'DON',\n\t'DONA',\n\t'D',\n\t'DA',\n\t'DNA',\n\t'SR',\n\t'SRA',\n\t'SRES',\n\t'VDA',\n\t'VIUDA',\n];\n\nconst PARTICULAS = ['DE', 'DEL', 'LA', 'LAS', 'LOS', 'Y', 'E', 'DA', 'DO'];\n\nconst SUFIJOS_SOCIETARIOS =\n\t/\\b(S\\.?\\s?L\\.?U?|S\\.?\\s?A\\.?U?|S\\.?\\s?C\\.?\\s?P|S\\.?\\s?COOP|C\\.?\\s?B|A\\.?\\s?I\\.?\\s?E|U\\.?\\s?T\\.?\\s?E|LTD|GMBH|INC)\\b/;\n\n/** Quita tildes y diacriticos, preservando la N de \"N con virgulilla\" como N. */\nfunction stripAccents(texto) {\n\treturn texto\n\t\t.normalize('NFD')\n\t\t.replace(/[̀-ͯ]/g, '')\n\t\t.replace(/Ñ|ñ/g, 'N');\n}\n\n/** Mayusculas, sin tildes, sin puntuacion, espacios colapsados. */\nfunction normalizeText(texto) {\n\tif (typeof texto !== 'string') return '';\n\treturn stripAccents(texto)\n\t\t.toUpperCase()\n\t\t.replace(/[^A-Z0-9\\s]/g, ' ')\n\t\t.replace(/\\s+/g, ' ')\n\t\t.trim();\n}\n\n/** true si la cadena parece una razon social y no una persona fisica. */\nfunction pareceSociedad(nombre) {\n\treturn SUFIJOS_SOCIETARIOS.test(normalizeText(nombre).replace(/\\s/g, ' '));\n}\n\n/**\n * Reduce un nombre a sus tokens significativos: sin tratamientos,\n * sin particulas y sin iniciales sueltas.\n */\nfunction nameTokens(nombre) {\n\tconst normalizado = normalizeText(nombre);\n\tif (!normalizado) return [];\n\n\t// \"APELLIDO1 APELLIDO2, NOMBRE\" -> \"NOMBRE APELLIDO1 APELLIDO2\"\n\tconst conComa = stripAccents(String(nombre)).toUpperCase().split(',');\n\tconst base =\n\t\tconComa.length === 2 && conComa[1].trim()\n\t\t\t? normalizeText(`${conComa[1]} ${conComa[0]}`)\n\t\t\t: normalizado;\n\n\treturn base\n\t\t.split(' ')\n\t\t.filter((t) => t.length > 1)\n\t\t.filter((t) => !TRATAMIENTOS.includes(t))\n\t\t.filter((t) => !PARTICULAS.includes(t));\n}\n\n/**\n * Clave de agrupacion de una persona. Independiente del orden en que\n * el edicto haya escrito nombre y apellidos.\n */\nfunction personKey(nombre) {\n\tconst tokens = nameTokens(nombre);\n\tif (tokens.length < 2) return '';\n\treturn [...tokens].sort().join('-');\n}\n\n/**\n * Fragmento de NIF/NIE visible en un edicto. La Administracion publica\n * el documento parcialmente enmascarado (art. 112 LGT y criterios AEPD),\n * p. ej. \"***1234**\" o \"42.***.123-X\". Devuelve los digitos hallados,\n * que sirven para desambiguar homonimos.\n */\nfunction nifFragment(texto) {\n\tif (typeof texto !== 'string') return '';\n\tconst candidatos = stripAccents(texto)\n\t\t.toUpperCase()\n\t\t.match(/[0-9*X.\\-]{6,}/g);\n\tif (!candidatos) return '';\n\tfor (const c of candidatos) {\n\t\tconst digitos = c.replace(/\\D/g, '');\n\t\tif (digitos.length >= 4 && digitos.length <= 9) return digitos;\n\t}\n\treturn '';\n}\n\n// ===== src/classify.js =====\n/**\n * Clasificacion del tipo de acto administrativo o judicial publicado.\n *\n * El tipo importa por dos razones: mide la certeza de que la herencia sigue\n * sin aceptar, y determina la via de adquisicion aplicable.\n */\n\n\n/**\n * `cierre: true` marca los eventos que extinguen el caso: la herencia ya\n * ha sido adjudicada y deja de ser una herencia sin aceptar.\n */\nconst TIPOS = {\n\tABINTESTATO_INCOACION: {\n\t\tpeso: 1.0,\n\t\tcierre: false,\n\t\tvia: 'Seguimiento del expediente del Estado (art. 20 LPAP)',\n\t\tdescripcion:\n\t\t\t'El Estado ha abierto expediente por no haber comparecido heredero alguno. Certeza maxima de no aceptacion.',\n\t},\n\tABINTESTATO_RESOLUCION: {\n\t\tpeso: 0.9,\n\t\tcierre: true,\n\t\tvia: 'Compra en enajenacion posterior del Estado',\n\t\tdescripcion:\n\t\t\t'Bienes ya adjudicados a la Administracion General del Estado. El caso se cierra y pasa a seguimiento de subasta.',\n\t},\n\tSUBASTA: {\n\t\tpeso: 0.9,\n\t\tcierre: false,\n\t\tvia: 'Puja en subasta',\n\t\tdescripcion: 'Enajenacion forzosa de inmueble. Titulo limpio.',\n\t},\n\tEMBARGO: {\n\t\tpeso: 0.85,\n\t\tcierre: false,\n\t\tvia: 'Seguimiento hasta subasta',\n\t\tdescripcion:\n\t\t\t'Diligencia de embargo sobre inmueble. Antesala de la subasta.',\n\t},\n\tNOTIF_COMPARECENCIA: {\n\t\tpeso: 0.8,\n\t\tcierre: false,\n\t\tvia: 'Cesion de derechos hereditarios (arts. 1000 y 1067 CC)',\n\t\tdescripcion:\n\t\t\t'Notificacion por edicto al haber resultado infructuosa la personal (art. 112 LGT). Nadie ha comparecido.',\n\t},\n\tAPREMIO: {\n\t\tpeso: 0.8,\n\t\tcierre: false,\n\t\tvia: 'Cesion de derechos hereditarios',\n\t\tdescripcion: 'Providencia de apremio por deuda impagada.',\n\t},\n\tJUDICIAL_YACENTE: {\n\t\tpeso: 0.75,\n\t\tcierre: false,\n\t\tvia: 'Cesion de derechos, previa identificacion judicial',\n\t\tdescripcion:\n\t\t\t'Procedimiento judicial dirigido contra la herencia yacente o herederos desconocidos.',\n\t},\n\tDISCIPLINA_URBANISTICA: {\n\t\tpeso: 0.6,\n\t\tcierre: false,\n\t\tvia: 'Cesion de derechos; valorar coste de ejecucion',\n\t\tdescripcion:\n\t\t\t'Orden de ejecucion, ruina o restauracion de la legalidad. Indicio de abandono.',\n\t},\n\tOTRO: {\n\t\tpeso: 0.3,\n\t\tcierre: false,\n\t\tvia: 'Por determinar',\n\t\tdescripcion: 'Mencion a herederos sin acto identificable.',\n\t},\n};\n\nconst REGLAS = [\n\t[\n\t\t'ABINTESTATO_RESOLUCION',\n\t\t/\\b(?:RESOLUCION|RESUELVE)\\b[\\s\\S]{0,140}\\bABINTESTATO\\b|\\bABINTESTATO\\b[\\s\\S]{0,140}\\b(?:ADJUDICACION|ADJUDICANDO|DECLARACION\\s+DE\\s+HEREDERO\\s+ABINTESTATO\\s+Y\\s+ADJUDICACION)\\b/,\n\t],\n\t[\n\t\t'ABINTESTATO_INCOACION',\n\t\t/\\bABINTESTATO\\b[\\s\\S]{0,160}\\b(?:INCOACION|INICIO|ACUERDO\\s+DE\\s+INCOACION|ACUERDO\\s+DE\\s+INICIO)\\b|\\b(?:INCOACION|ACUERDO\\s+DE\\s+INICIO)\\b[\\s\\S]{0,160}\\bABINTESTATO\\b/,\n\t],\n\t['SUBASTA', /\\bSUBASTA\\b|\\bENAJENACION\\s+MEDIANTE\\b|\\bADJUDICACION\\s+DIRECTA\\b/],\n\t['EMBARGO', /\\bEMBARGO\\b|\\bANOTACION\\s+PREVENTIVA\\s+DE\\s+EMBARGO\\b/],\n\t[\n\t\t'DISCIPLINA_URBANISTICA',\n\t\t/\\bDECLARACION\\s+DE\\s+RUINA\\b|\\bORDEN\\s+DE\\s+EJECUCION\\b|\\bRESTAURACION\\s+DE\\s+LA\\s+LEGALIDAD\\b|\\bDISCIPLINA\\s+URBANISTICA\\b|\\bEDIFICACION\\s+RUINOSA\\b/,\n\t],\n\t[\n\t\t'JUDICIAL_YACENTE',\n\t\t/\\bJUZGADO\\b|\\bPROCEDIMIENTO\\s+ORDINARIO\\b|\\bJUICIO\\s+MONITORIO\\b|\\bEJECUCION\\s+HIPOTECARIA\\b|\\bDEMANDA\\b/,\n\t],\n\t['APREMIO', /\\bPROVIDENCIA\\s+DE\\s+APREMIO\\b|\\bVIA\\s+EJECUTIVA\\b|\\bAPREMIO\\b/],\n\t[\n\t\t'NOTIF_COMPARECENCIA',\n\t\t/\\bNOTIFICACION\\s+POR\\s+COMPARECENCIA\\b|\\bCITACION\\s+PARA\\s+NOTIFICACION\\b|\\bART(?:ICULO)?\\s*112\\b|\\bNOTIFICACION\\s+COLECTIVA\\b|\\bNOTIFICACION\\b/,\n\t],\n];\n\n/**\n * @param {string} texto Titulo y, si se dispone, cuerpo del anuncio.\n * @returns {{tipo: keyof TIPOS, peso: number, cierre: boolean, via: string}}\n */\nfunction clasificar(texto) {\n\tconst plano = normalizeText(texto);\n\tfor (const [tipo, re] of REGLAS) {\n\t\tif (re.test(plano)) {\n\t\t\tconst meta = TIPOS[tipo];\n\t\t\treturn { tipo, peso: meta.peso, cierre: meta.cierre, via: meta.via };\n\t\t}\n\t}\n\tconst meta = TIPOS.OTRO;\n\treturn { tipo: 'OTRO', peso: meta.peso, cierre: meta.cierre, via: meta.via };\n}\n\n// ===== src/geo-canarias.js =====\n/**\n * Ambito territorial: las dos provincias canarias, sus islas y sus\n * 88 municipios. Canarias carece de derecho civil propio, por lo que rige\n * el Codigo Civil comun y la sucesion intestada sin herederos hasta el\n * cuarto grado corresponde a la Administracion General del Estado\n * (art. 956-958 CC y art. 20 Ley 33/2003), no a la Comunidad Autonoma.\n * El organo competente es por tanto la Delegacion de Economia y Hacienda\n * de cada provincia.\n */\n\n\nconst PROVINCIAS = ['LAS PALMAS', 'SANTA CRUZ DE TENERIFE'];\n\nconst ISLAS = {\n\tTENERIFE: 'SANTA CRUZ DE TENERIFE',\n\t'LA PALMA': 'SANTA CRUZ DE TENERIFE',\n\t'LA GOMERA': 'SANTA CRUZ DE TENERIFE',\n\t'EL HIERRO': 'SANTA CRUZ DE TENERIFE',\n\t'GRAN CANARIA': 'LAS PALMAS',\n\tLANZAROTE: 'LAS PALMAS',\n\tFUERTEVENTURA: 'LAS PALMAS',\n\t'LA GRACIOSA': 'LAS PALMAS',\n};\n\n/** Municipio -> isla. */\nconst MUNICIPIOS = {\n\t// Tenerife (31)\n\tADEJE: 'TENERIFE',\n\tARAFO: 'TENERIFE',\n\tARICO: 'TENERIFE',\n\tARONA: 'TENERIFE',\n\t'BUENAVISTA DEL NORTE': 'TENERIFE',\n\tCANDELARIA: 'TENERIFE',\n\tFASNIA: 'TENERIFE',\n\tGARACHICO: 'TENERIFE',\n\t'GRANADILLA DE ABONA': 'TENERIFE',\n\t'LA GUANCHA': 'TENERIFE',\n\t'GUIA DE ISORA': 'TENERIFE',\n\tGUIMAR: 'TENERIFE',\n\t'ICOD DE LOS VINOS': 'TENERIFE',\n\t'LA MATANZA DE ACENTEJO': 'TENERIFE',\n\t'LA OROTAVA': 'TENERIFE',\n\t'PUERTO DE LA CRUZ': 'TENERIFE',\n\t'LOS REALEJOS': 'TENERIFE',\n\t'EL ROSARIO': 'TENERIFE',\n\t'SAN CRISTOBAL DE LA LAGUNA': 'TENERIFE',\n\t'SAN JUAN DE LA RAMBLA': 'TENERIFE',\n\t'SAN MIGUEL DE ABONA': 'TENERIFE',\n\t'SANTA CRUZ DE TENERIFE': 'TENERIFE',\n\t'SANTA URSULA': 'TENERIFE',\n\t'SANTIAGO DEL TEIDE': 'TENERIFE',\n\t'EL SAUZAL': 'TENERIFE',\n\t'LOS SILOS': 'TENERIFE',\n\tTACORONTE: 'TENERIFE',\n\t'EL TANQUE': 'TENERIFE',\n\tTEGUESTE: 'TENERIFE',\n\t'LA VICTORIA DE ACENTEJO': 'TENERIFE',\n\tVILAFLOR: 'TENERIFE',\n\t// Gran Canaria (21)\n\tAGAETE: 'GRAN CANARIA',\n\tAGUIMES: 'GRAN CANARIA',\n\t'LA ALDEA DE SAN NICOLAS': 'GRAN CANARIA',\n\tARTENARA: 'GRAN CANARIA',\n\tARUCAS: 'GRAN CANARIA',\n\tFIRGAS: 'GRAN CANARIA',\n\tGALDAR: 'GRAN CANARIA',\n\tINGENIO: 'GRAN CANARIA',\n\tMOGAN: 'GRAN CANARIA',\n\tMOYA: 'GRAN CANARIA',\n\t'LAS PALMAS DE GRAN CANARIA': 'GRAN CANARIA',\n\t'SAN BARTOLOME DE TIRAJANA': 'GRAN CANARIA',\n\t'SANTA BRIGIDA': 'GRAN CANARIA',\n\t'SANTA LUCIA DE TIRAJANA': 'GRAN CANARIA',\n\t'SANTA MARIA DE GUIA': 'GRAN CANARIA',\n\tTEJEDA: 'GRAN CANARIA',\n\tTELDE: 'GRAN CANARIA',\n\tTEROR: 'GRAN CANARIA',\n\tVALLESECO: 'GRAN CANARIA',\n\tVALSEQUILLO: 'GRAN CANARIA',\n\t'VEGA DE SAN MATEO': 'GRAN CANARIA',\n\t// Lanzarote (7)\n\tARRECIFE: 'LANZAROTE',\n\tHARIA: 'LANZAROTE',\n\t'SAN BARTOLOME': 'LANZAROTE',\n\tTEGUISE: 'LANZAROTE',\n\tTIAS: 'LANZAROTE',\n\tTINAJO: 'LANZAROTE',\n\tYAIZA: 'LANZAROTE',\n\t// Fuerteventura (6)\n\tANTIGUA: 'FUERTEVENTURA',\n\tBETANCURIA: 'FUERTEVENTURA',\n\t'LA OLIVA': 'FUERTEVENTURA',\n\tPAJARA: 'FUERTEVENTURA',\n\t'PUERTO DEL ROSARIO': 'FUERTEVENTURA',\n\tTUINEJE: 'FUERTEVENTURA',\n\t// La Palma (14)\n\tBARLOVENTO: 'LA PALMA',\n\t'BRENA ALTA': 'LA PALMA',\n\t'BRENA BAJA': 'LA PALMA',\n\t'FUENCALIENTE DE LA PALMA': 'LA PALMA',\n\tGARAFIA: 'LA PALMA',\n\t'LOS LLANOS DE ARIDANE': 'LA PALMA',\n\t'EL PASO': 'LA PALMA',\n\tPUNTAGORDA: 'LA PALMA',\n\tPUNTALLANA: 'LA PALMA',\n\t'SAN ANDRES Y SAUCES': 'LA PALMA',\n\t'SANTA CRUZ DE LA PALMA': 'LA PALMA',\n\tTAZACORTE: 'LA PALMA',\n\tTIJARAFE: 'LA PALMA',\n\t'VILLA DE MAZO': 'LA PALMA',\n\t// La Gomera (6)\n\tAGULO: 'LA GOMERA',\n\tALAJERO: 'LA GOMERA',\n\tHERMIGUA: 'LA GOMERA',\n\t'SAN SEBASTIAN DE LA GOMERA': 'LA GOMERA',\n\t'VALLE GRAN REY': 'LA GOMERA',\n\tVALLEHERMOSO: 'LA GOMERA',\n\t// El Hierro (3)\n\tFRONTERA: 'EL HIERRO',\n\t'EL PINAR DE EL HIERRO': 'EL HIERRO',\n\tVALVERDE: 'EL HIERRO',\n};\n\n/** Municipios ordenados de mas largo a mas corto: evita que \"SAN BARTOLOME\"\n *  capture antes que \"SAN BARTOLOME DE TIRAJANA\". */\nconst MUNICIPIOS_ORDENADOS = Object.keys(MUNICIPIOS).sort(\n\t(a, b) => b.length - a.length,\n);\n\n/** Referencia catastral cuyos dos primeros digitos son el codigo provincial. */\nconst RE_REF_CATASTRAL = /\\b(\\d{2})[0-9A-Z]{5,18}\\b/g;\n\nconst PROV_POR_CODIGO = { 35: 'LAS PALMAS', 38: 'SANTA CRUZ DE TENERIFE' };\n\n/**\n * Localiza un anuncio en Canarias.\n *\n * @param {string} texto\n * @returns {{enCanarias: boolean, provincia: string, isla: string, municipio: string, evidencia: string}}\n */\nfunction localizar(texto) {\n\tconst plano = normalizeText(texto);\n\tconst vacio = {\n\t\tenCanarias: false,\n\t\tprovincia: '',\n\t\tisla: '',\n\t\tmunicipio: '',\n\t\tevidencia: '',\n\t};\n\tif (!plano) return vacio;\n\n\tfor (const municipio of MUNICIPIOS_ORDENADOS) {\n\t\tif (plano.includes(municipio)) {\n\t\t\tconst isla = MUNICIPIOS[municipio];\n\t\t\treturn {\n\t\t\t\tenCanarias: true,\n\t\t\t\tprovincia: ISLAS[isla],\n\t\t\t\tisla,\n\t\t\t\tmunicipio,\n\t\t\t\tevidencia: `municipio:${municipio}`,\n\t\t\t};\n\t\t}\n\t}\n\n\tfor (const [isla, provincia] of Object.entries(ISLAS)) {\n\t\tif (plano.includes(isla)) {\n\t\t\treturn {\n\t\t\t\tenCanarias: true,\n\t\t\t\tprovincia,\n\t\t\t\tisla,\n\t\t\t\tmunicipio: '',\n\t\t\t\tevidencia: `isla:${isla}`,\n\t\t\t};\n\t\t}\n\t}\n\n\tfor (const provincia of PROVINCIAS) {\n\t\tif (plano.includes(provincia)) {\n\t\t\treturn {\n\t\t\t\tenCanarias: true,\n\t\t\t\tprovincia,\n\t\t\t\tisla: '',\n\t\t\t\tmunicipio: '',\n\t\t\t\tevidencia: `provincia:${provincia}`,\n\t\t\t};\n\t\t}\n\t}\n\n\t// Ultimo recurso: codigo provincial de una referencia catastral.\n\tRE_REF_CATASTRAL.lastIndex = 0;\n\tlet m;\n\twhile ((m = RE_REF_CATASTRAL.exec(plano)) !== null) {\n\t\tconst provincia = PROV_POR_CODIGO[Number(m[1])];\n\t\tif (provincia) {\n\t\t\treturn {\n\t\t\t\tenCanarias: true,\n\t\t\t\tprovincia,\n\t\t\t\tisla: '',\n\t\t\t\tmunicipio: '',\n\t\t\t\tevidencia: `refcat:${m[0]}`,\n\t\t\t};\n\t\t}\n\t}\n\n\treturn vacio;\n}\n\nconst TOTAL_MUNICIPIOS = MUNICIPIOS_ORDENADOS.length;\n\n// ===== src/patterns.js =====\n/**\n * Deteccion del rastro documental de una herencia sin aceptar.\n *\n * Premisa del metodo: la no-aceptacion de una herencia es un hecho negativo\n * y no consultable -- la aceptacion se formaliza ante notario y no es publica.\n * Lo que si es publico es la huella que deja: cuando nadie comparece, la\n * Administracion se ve obligada a dirigirse al causante fallecido mediante\n * formulas nominativas (\"HEREDEROS DE ...\", \"HERENCIA YACENTE DE ...\") y a\n * notificar por edicto en boletin oficial por imposibilidad de localizacion.\n *\n * Cada aparicion de esas formulas es, por tanto, prueba publica de que en esa\n * fecha la herencia seguia sin aceptar.\n */\n\n\n/**\n * Palabras que en un edicto marcan el final del nombre y el comienzo de la\n * descripcion del acto, del bien o del domicilio.\n */\nconst CORTE_NOMBRE =\n\t/\\b(?:CON\\s+(?:NIF|DNI|CIF|NIE)|NIF|DNI|CIF|NIE|EXPEDIENTE|EXPTE|POR\\s+IMPORTE|IMPORTE|REFERENCIA\\s+CATASTRAL|REF\\s+CATASTRAL|TERMINO\\s+MUNICIPAL|TERMINO|MUNICIPIO|PROVINCIA|ISLA|SITO|SITA|SITUADO|SITUADA|FINCA|BIEN\\s+INMUEBLE|INMUEBLE|CALLE|PLAZA|AVENIDA|CARRETERA|CAMINO|POLIGONO|PARCELA|DOMICILIO|CLAVE\\s+DE\\s+LIQUIDACION|LIQUIDACION|DEUDA|PROCEDIMIENTO|CONCEPTO|IMPUESTO|ASI\\s+COMO|Y\\s+OTROS|Y\\s+A\\s+CUANTOS|CUYO\\s+ULTIMO|EN\\s+CONCEPTO|EN\\s+RELACION|EN\\s+VIRTUD|APREMIO|EMBARGO|NOTIFICACION|SUBASTA)\\b/;\n\n/** Tratamientos que preceden al nombre y no forman parte de el. */\nconst PREFIJO_TRATAMIENTO = /^(?:D|DON|DNA|DONA|DA|SR|SRA|SRES|VDA|VIUDA)\\.?\\s+/;\n\n/**\n * Terminos que delatan que un segmento posterior a una coma describe el acto\n * o el bien, y no la continuacion de un nombre invertido.\n */\nconst SEGMENTO_NO_NOMBRE =\n\t/\\b(?:REFERENCIA|CATASTRAL|TERMINO|MUNICIPAL|MUNICIPIO|PROVINCIA|ISLA|NIF|DNI|CIF|NIE|EXPEDIENTE|EXPTE|IMPORTE|DEUDA|CALLE|PLAZA|AVENIDA|FINCA|INMUEBLE|POLIGONO|PARCELA|SITO|SITA|DOMICILIO|CONCEPTO|IMPUESTO|APREMIO|EMBARGO|SUBASTA|LIQUIDACION|PROCEDIMIENTO|OTROS|CUANTOS)\\b/;\n\n/**\n * Marcadores nominativos. `peso` refleja cuanta certeza aporta la formula\n * sobre que existe un causante fallecido cuya herencia nadie ha aceptado.\n */\nconst MARCADORES = [\n\t{\n\t\tid: 'HERENCIA_YACENTE',\n\t\tpeso: 1.0,\n\t\tre: /\\bHERENCIA(?:S)?\\s+YACENTE(?:S)?\\s+(?:Y\\s+(?:LOS\\s+)?(?:IGNORADOS\\s+|DESCONOCIDOS\\s+)?HEREDEROS\\s+(?:DESCONOCIDOS\\s+)?)?(?:DE|DEL)\\s+/g,\n\t},\n\t{\n\t\tid: 'HEREDEROS_DESCONOCIDOS',\n\t\tpeso: 1.0,\n\t\tre: /\\b(?:IGNORADOS|DESCONOCIDOS|INCIERTOS)\\s+HEREDEROS\\s+(?:DE|DEL)\\s+/g,\n\t},\n\t{\n\t\tid: 'HEREDEROS_DESCONOCIDOS_POST',\n\t\tpeso: 1.0,\n\t\tre: /\\bHEREDEROS\\s+(?:DESCONOCIDOS|IGNORADOS|INCIERTOS)\\s+(?:DE|DEL)\\s+/g,\n\t},\n\t{\n\t\tid: 'HEREDEROS_DE',\n\t\tpeso: 0.8,\n\t\tre: /\\b(?:HEREDEROS|HDROS|HROS|HDOS)\\s*\\.?\\s+(?:DE|DEL)\\s+/g,\n\t},\n\t{ id: 'CAUSAHABIENTES', peso: 0.8, re: /\\bCAUSAHABIENTES\\s+(?:DE|DEL)\\s+/g },\n\t{ id: 'SUCESORES_DE', peso: 0.5, re: /\\bSUCESORES\\s+(?:DE|DEL)\\s+/g },\n\t{ id: 'ABINTESTATO', peso: 1.0, re: /\\bHEREDERO\\s+ABINTESTATO\\b/g },\n];\n\n/**\n * Normaliza conservando la puntuacion estructural. La coma es significativa:\n * separa la forma registral \"APELLIDOS, NOMBRE\" y, la segunda, cierra el\n * nombre y abre la descripcion del acto.\n */\nfunction prepararTexto(texto) {\n\treturn stripAccents(String(texto))\n\t\t.toUpperCase()\n\t\t.replace(/[^A-Z0-9,;:.()\\-\\/\\s]/g, ' ')\n\t\t.replace(/\\s+/g, ' ')\n\t\t.trim();\n}\n\n/** true si el segmento puede ser la continuacion de un nombre invertido. */\nfunction esContinuacionDeNombre(segmento) {\n\tconst limpio = segmento.trim();\n\tif (!limpio || /\\d/.test(limpio)) return false;\n\tif (SEGMENTO_NO_NOMBRE.test(limpio)) return false;\n\tconst tokens = limpio.split(' ').filter((t) => t.length > 1);\n\treturn tokens.length >= 1 && tokens.length <= 3;\n}\n\n/**\n * Aisla el nombre del causante en el texto que sigue al marcador.\n * Acepta tanto \"NOMBRE APELLIDOS\" como la forma registral invertida\n * \"APELLIDOS, NOMBRE\", y descarta todo lo que venga despues.\n */\nfunction limpiarNombre(bruto) {\n\tlet resto = prepararTexto(bruto).slice(0, 140);\n\tresto = resto.replace(PREFIJO_TRATAMIENTO, '');\n\n\tconst segmentos = resto.split(/[,;:.]/);\n\tlet candidato = segmentos[0] ?? '';\n\tif (segmentos[1] && esContinuacionDeNombre(segmentos[1])) {\n\t\tcandidato = `${candidato} ${segmentos[1]}`;\n\t}\n\n\tconst corte = candidato.search(CORTE_NOMBRE);\n\tif (corte > 0) candidato = candidato.slice(0, corte);\n\n\treturn normalizeText(candidato)\n\t\t.replace(/\\s+\\d[\\d\\s]*$/, '')\n\t\t.trim();\n}\n\nfunction nombreValido(nombre) {\n\tif (nombre.length < 5 || nombre.length > 80) return false;\n\tconst tokens = nombre.split(' ').filter((t) => t.length > 1);\n\tif (tokens.length < 2 || tokens.length > 8) return false;\n\tif (pareceSociedad(nombre)) return false;\n\treturn true;\n}\n\n/**\n * Extrae los causantes mencionados en el texto de un anuncio.\n *\n * @param {string} texto Titulo o cuerpo del anuncio.\n * @returns {{nombre: string, marcador: string, peso: number}[]}\n */\nfunction extraerCausantes(texto) {\n\tconst plano = prepararTexto(texto);\n\tif (!plano) return [];\n\n\t/** @type {Map<string, {nombre: string, marcador: string, peso: number}>} */\n\tconst hallados = new Map();\n\n\tfor (const { id, peso, re } of MARCADORES) {\n\t\tre.lastIndex = 0;\n\t\tlet m;\n\t\twhile ((m = re.exec(plano)) !== null) {\n\t\t\t// El marcador de abintestato no va seguido del nombre: el causante\n\t\t\t// aparece en otra parte del anuncio y se resuelve por otro marcador.\n\t\t\tif (id === 'ABINTESTATO') {\n\t\t\t\tif (!hallados.has('__abintestato__')) {\n\t\t\t\t\thallados.set('__abintestato__', {\n\t\t\t\t\t\tnombre: '',\n\t\t\t\t\t\tmarcador: id,\n\t\t\t\t\t\tpeso,\n\t\t\t\t\t});\n\t\t\t\t}\n\t\t\t\tcontinue;\n\t\t\t}\n\n\t\t\tconst cola = plano.slice(m.index + m[0].length, m.index + m[0].length + 100);\n\t\t\t// El sufijo societario suele ir tras una coma (\"MANUEL DIAZ, S.L.\"),\n\t\t\t// que limpiarNombre descarta. Hay que mirarlo antes de segmentar.\n\t\t\tif (pareceSociedad(cola.split(/[;:]/)[0])) continue;\n\n\t\t\tconst nombre = limpiarNombre(cola);\n\t\t\tif (!nombreValido(nombre)) continue;\n\n\t\t\tconst previo = hallados.get(nombre);\n\t\t\tif (!previo || previo.peso < peso) {\n\t\t\t\thallados.set(nombre, { nombre, marcador: id, peso });\n\t\t\t}\n\t\t}\n\t}\n\n\treturn [...hallados.values()].filter((h) => h.nombre !== '');\n}\n\n/** true si el texto contiene alguna formula de herencia sin aceptar. */\nfunction tieneRastroHerencia(texto) {\n\tconst plano = prepararTexto(texto);\n\treturn MARCADORES.some(({ re }) => {\n\t\tre.lastIndex = 0;\n\t\treturn re.test(plano);\n\t});\n}\n\n// ===== src/parse-sumario.js =====\n/**\n * Lectura del sumario diario del BOE via su API oficial de datos abiertos.\n *\n *   GET https://www.boe.es/datosabiertos/api/boe/sumario/{YYYYMMDD}\n *   Accept: application/json\n *\n * La estructura anidada (diario > seccion > departamento > epigrafe > item)\n * no es estable: segun el dia, un nivel llega como objeto suelto o como\n * array, y algunos niveles faltan. En lugar de recorrer rutas fijas, se\n * recorre el arbol completo recogiendo todo nodo que tenga identificador y\n * titulo, arrastrando las etiquetas de seccion y departamento mas proximas.\n * Asi el parser sobrevive a los cambios de forma de la respuesta.\n */\n\nconst BOE_SUMARIO_URL = 'https://www.boe.es/datosabiertos/api/boe/sumario';\n\n/** Seccion V del BOE: \"Anuncios\". Es donde aparecen los edictos. */\nconst SECCION_ANUNCIOS = '5';\n\nfunction textoDe(valor) {\n\tif (typeof valor === 'string') return valor;\n\tif (valor && typeof valor === 'object') {\n\t\tif (typeof valor.texto === 'string') return valor.texto;\n\t\tif (typeof valor['#text'] === 'string') return valor['#text'];\n\t\tif (typeof valor._ === 'string') return valor._;\n\t}\n\treturn '';\n}\n\n/**\n * Recorre la respuesta y devuelve los anuncios en forma plana.\n *\n * @param {object} json Cuerpo de la respuesta de la API.\n * @param {string} fechaISO Fecha del sumario, YYYY-MM-DD.\n * @returns {{id: string, fecha: string, titulo: string, seccion: string, departamento: string, url: string, urlPdf: string}[]}\n */\nfunction extraerAnuncios(json, fechaISO) {\n\tconst salida = [];\n\tconst vistos = new Set();\n\n\tfunction descender(nodo, ctx) {\n\t\tif (Array.isArray(nodo)) {\n\t\t\tfor (const hijo of nodo) descender(hijo, ctx);\n\t\t\treturn;\n\t\t}\n\t\tif (!nodo || typeof nodo !== 'object') return;\n\n\t\tconst siguiente = { ...ctx };\n\t\tif (nodo.codigo || nodo.nombre) {\n\t\t\tconst etiqueta = textoDe(nodo.nombre) || String(nodo.codigo ?? '');\n\t\t\t// El primer nivel con codigo/nombre es la seccion; el siguiente,\n\t\t\t// el departamento emisor.\n\t\t\tif (!siguiente.seccion) {\n\t\t\t\tsiguiente.seccion = String(nodo.codigo ?? '');\n\t\t\t\tsiguiente.seccionNombre = etiqueta;\n\t\t\t} else if (!siguiente.departamento) {\n\t\t\t\tsiguiente.departamento = etiqueta;\n\t\t\t}\n\t\t}\n\t\tif (nodo.titulo && typeof nodo.titulo === 'object' && !nodo.identificador) {\n\t\t\tsiguiente.epigrafe = textoDe(nodo.titulo);\n\t\t}\n\n\t\tconst id = textoDe(nodo.identificador);\n\t\tconst titulo = textoDe(nodo.titulo);\n\t\tif (id && titulo && !vistos.has(id)) {\n\t\t\tvistos.add(id);\n\t\t\tsalida.push({\n\t\t\t\tid,\n\t\t\t\tfecha: fechaISO,\n\t\t\t\ttitulo,\n\t\t\t\tseccion: siguiente.seccion ?? '',\n\t\t\t\tdepartamento: siguiente.departamento ?? '',\n\t\t\t\tepigrafe: siguiente.epigrafe ?? '',\n\t\t\t\turl: textoDe(nodo.url_html) || `https://www.boe.es/diario_boe/txt.php?id=${id}`,\n\t\t\t\turlPdf: textoDe(nodo.url_pdf),\n\t\t\t\tfuente: 'BOE',\n\t\t\t});\n\t\t}\n\n\t\tfor (const [clave, valor] of Object.entries(nodo)) {\n\t\t\tif (clave === 'identificador' || clave === 'titulo') continue;\n\t\t\tif (valor && typeof valor === 'object') descender(valor, siguiente);\n\t\t}\n\t}\n\n\tdescender(json, {});\n\treturn salida;\n}\n\n/** YYYY-MM-DD -> YYYYMMDD */\nfunction aFechaBoe(fechaISO) {\n\treturn fechaISO.replaceAll('-', '');\n}\n\n/** YYYYMMDD -> YYYY-MM-DD */\nfunction aFechaIso(fechaBoe) {\n\treturn `${fechaBoe.slice(0, 4)}-${fechaBoe.slice(4, 6)}-${fechaBoe.slice(6, 8)}`;\n}\n\n/** Lista de fechas ISO entre dos extremos, inclusive. Domingos excluidos:\n *  el BOE no publica sumario. */\nfunction rangoFechas(desdeISO, hastaISO, { incluirDomingos = false } = {}) {\n\tconst fechas = [];\n\tconst fin = new Date(`${hastaISO}T00:00:00Z`);\n\tfor (\n\t\tlet d = new Date(`${desdeISO}T00:00:00Z`);\n\t\td <= fin;\n\t\td.setUTCDate(d.getUTCDate() + 1)\n\t) {\n\t\tif (!incluirDomingos && d.getUTCDay() === 0) continue;\n\t\tfechas.push(d.toISOString().slice(0, 10));\n\t}\n\treturn fechas;\n}\n\n// ===== src/pipeline.js =====\n/**\n * Union de las piezas: de anuncio en bruto a evento indexable.\n *\n * Se usa igual desde el backfill historico y desde el nodo Code de n8n,\n * para que el corpus historico y el flujo diario apliquen exactamente los\n * mismos criterios.\n */\n\n\n/**\n * @param {object[]} anuncios Salida de extraerAnuncios().\n * @param {{soloCanarias?: boolean}} [opciones]\n * @returns {{eventos: object[], sinCausante: object[], descartados: number}}\n *   eventos: anuncios con causante identificado, listos para indexar.\n *   sinCausante: tienen rastro de herencia pero el nombre no esta en el\n *     titulo (tipico del abintestato, que lo lleva en el cuerpo del PDF).\n *     Requieren lectura del documento; no se descartan.\n */\nfunction procesarAnuncios(anuncios, opciones = {}) {\n\tconst soloCanarias = opciones.soloCanarias !== false;\n\tconst eventos = [];\n\tconst sinCausante = [];\n\tlet descartados = 0;\n\n\tfor (const anuncio of anuncios) {\n\t\tconst texto = `${anuncio.titulo ?? ''} ${anuncio.epigrafe ?? ''} ${anuncio.departamento ?? ''}`;\n\n\t\tif (!tieneRastroHerencia(texto)) {\n\t\t\tdescartados++;\n\t\t\tcontinue;\n\t\t}\n\n\t\tconst geo = localizar(texto);\n\t\tif (soloCanarias && !geo.enCanarias) {\n\t\t\tdescartados++;\n\t\t\tcontinue;\n\t\t}\n\n\t\tconst { tipo, peso, cierre, via } = clasificar(texto);\n\t\tconst causantes = extraerCausantes(texto);\n\n\t\tconst comun = {\n\t\t\tid: anuncio.id,\n\t\t\tfecha: anuncio.fecha,\n\t\t\ttitulo: anuncio.titulo,\n\t\t\tfuente: anuncio.fuente ?? 'BOE',\n\t\t\tdepartamento: anuncio.departamento ?? '',\n\t\t\turl: anuncio.url ?? '',\n\t\t\turlPdf: anuncio.urlPdf ?? '',\n\t\t\ttipo,\n\t\t\tpeso,\n\t\t\tcierre,\n\t\t\tvia,\n\t\t\tprovincia: geo.provincia,\n\t\t\tisla: geo.isla,\n\t\t\tmunicipio: geo.municipio,\n\t\t\tevidenciaGeo: geo.evidencia,\n\t\t};\n\n\t\tif (causantes.length === 0) {\n\t\t\tsinCausante.push(comun);\n\t\t\tcontinue;\n\t\t}\n\n\t\tfor (const c of causantes) {\n\t\t\teventos.push({ ...comun, causante: c.nombre, marcador: c.marcador });\n\t\t}\n\t}\n\n\treturn { eventos, sinCausante, descartados };\n}\n\n// ===== src/persistence.js =====\n/**\n * Detector de persistencia: identifica causantes cuya herencia consta sin\n * aceptar a lo largo de una ventana temporal minima.\n *\n * Fundamento del metodo. No existe registro consultable de herencias no\n * aceptadas, pero si existe prueba publica de lo contrario: cada vez que la\n * Administracion se dirige por edicto a los \"herederos de\" o a la \"herencia\n * yacente de\" una persona, esta acreditando que en esa fecha nadie habia\n * comparecido. Dos apariciones separadas 24 meses o mas, sin evento de cierre\n * entre ellas, son prueba documentada de una no aceptacion sostenida.\n *\n * Por eso la senal fuerte es la VENTANA entre la primera y la ultima\n * aparicion, no la antiguedad de un solo edicto: diez edictos del mismo mes\n * son una sola campana de notificacion, no persistencia.\n */\n\n\nconst MS_MES = 30.436875 * 24 * 60 * 60 * 1000;\n\n/**\n * Plazo tras el cual el ISD puede estar prescrito: 6 meses de plazo de\n * autoliquidacion (art. 67 LGT y normativa del ISD) mas 4 anos de\n * prescripcion (art. 66 LGT). Se cuenta desde el fallecimiento; aqui se\n * aproxima desde la primera aparicion, que es necesariamente posterior,\n * por lo que la estimacion es conservadora.\n */\nconst MESES_PRESCRIPCION_ISD = 54;\n\n/**\n * Tributos cuya gestion NO corresponde a la administracion competente del\n * ISD. Una actuacion sobre ellos no interrumpe la prescripcion del ISD\n * (art. 68 LGT: la interrupcion opera por tributo y administracion).\n */\nconst TRIBUTOS_NO_ISD = /\\bIBI\\b|BIENES\\s+INMUEBLES|PLUSVALIA|IIVTNM|IVTM|BASURA|RESIDUOS|AGUA|IAE/i;\n\n/**\n * Nombre canonico del causante para mostrar: se prefiere la forma natural\n * \"NOMBRE APELLIDOS\" sobre la registral \"APELLIDOS, NOMBRE\" y, entre las\n * de igual forma, la mas completa.\n */\nfunction elegirNombre(nombres) {\n\tconst sinComa = nombres.filter((n) => !n.includes(','));\n\tconst candidatos = sinComa.length > 0 ? sinComa : nombres;\n\treturn [...candidatos].sort((a, b) => b.length - a.length)[0];\n}\n\n/**\n * Dato geografico del caso. No todos los edictos nombran el municipio\n * -- alguno solo deja deducir la provincia por la referencia catastral --,\n * asi que el caso se queda con el valor mas especifico visto en cualquiera\n * de sus eventos, y con el mas frecuente si hay discrepancia.\n */\nfunction agregarGeo(eventos) {\n\tconst masFrecuente = (campo) => {\n\t\tconst cuenta = new Map();\n\t\tfor (const ev of eventos) {\n\t\t\tconst valor = ev[campo];\n\t\t\tif (valor) cuenta.set(valor, (cuenta.get(valor) ?? 0) + 1);\n\t\t}\n\t\tlet mejor = '';\n\t\tlet max = 0;\n\t\tfor (const [valor, n] of cuenta) {\n\t\t\tif (n > max) {\n\t\t\t\tmejor = valor;\n\t\t\t\tmax = n;\n\t\t\t}\n\t\t}\n\t\treturn mejor;\n\t};\n\treturn {\n\t\tprovincia: masFrecuente('provincia'),\n\t\tisla: masFrecuente('isla'),\n\t\tmunicipio: masFrecuente('municipio'),\n\t};\n}\n\nfunction mesesEntre(desde, hasta) {\n\treturn (hasta.getTime() - desde.getTime()) / MS_MES;\n}\n\n/**\n * @typedef {object} Evento\n * @property {string} id            Identificador del anuncio (BOE-B-..., o hash).\n * @property {string} fecha         ISO 8601.\n * @property {string} causante      Nombre extraido.\n * @property {string} titulo        Texto del anuncio.\n * @property {string} tipo          Clave de TIPOS.\n * @property {string} [provincia]\n * @property {string} [isla]\n * @property {string} [municipio]\n * @property {string} [fuente]\n * @property {string} [url]\n */\n\n/**\n * Agrupa eventos por causante y evalua la persistencia de cada grupo.\n *\n * @param {Evento[]} eventos\n * @param {{mesesMinimos?: number, ahora?: Date, exigirCierre?: boolean}} [opciones]\n *        mesesMinimos: ventana minima acreditada. Por defecto 24.\n *        exigirCierre: si false, no descarta casos con evento de cierre.\n * @returns {object[]} Casos ordenados por ventana descendente.\n */\nfunction detectarPersistentes(eventos, opciones = {}) {\n\tconst mesesMinimos = opciones.mesesMinimos ?? 24;\n\tconst ahora = opciones.ahora ?? new Date();\n\tconst exigirCierre = opciones.exigirCierre !== false;\n\n\t/** @type {Map<string, {clave: string, nombres: Set<string>, nifs: Set<string>, eventos: Evento[], vistos: Set<string>}>} */\n\tconst grupos = new Map();\n\n\tfor (const ev of eventos) {\n\t\tconst clave = personKey(ev.causante ?? '');\n\t\tif (!clave) continue;\n\t\tconst fecha = new Date(ev.fecha);\n\t\tif (Number.isNaN(fecha.getTime())) continue;\n\n\t\tif (!grupos.has(clave)) {\n\t\t\tgrupos.set(clave, {\n\t\t\t\tclave,\n\t\t\t\tnombres: new Set(),\n\t\t\t\tnifs: new Set(),\n\t\t\t\teventos: [],\n\t\t\t\tvistos: new Set(),\n\t\t\t});\n\t\t}\n\t\tconst g = grupos.get(clave);\n\n\t\t// Dedupe por identificador de anuncio.\n\t\tconst huella = ev.id || `${ev.fecha}|${ev.titulo}`;\n\t\tif (g.vistos.has(huella)) continue;\n\t\tg.vistos.add(huella);\n\n\t\tg.nombres.add(ev.causante);\n\t\tconst nif = nifFragment(ev.titulo ?? '');\n\t\tif (nif) g.nifs.add(nif);\n\t\tg.eventos.push({ ...ev, _fecha: fecha });\n\t}\n\n\tconst casos = [];\n\n\tfor (const g of grupos.values()) {\n\t\tg.eventos.sort((a, b) => a._fecha - b._fecha);\n\t\tconst primera = g.eventos[0]._fecha;\n\t\tconst ultima = g.eventos[g.eventos.length - 1]._fecha;\n\n\t\tconst eventosCierre = g.eventos.filter((e) => TIPOS[e.tipo]?.cierre);\n\t\tif (exigirCierre && eventosCierre.length > 0) continue;\n\n\t\tconst ventanaMeses = mesesEntre(primera, ultima);\n\t\tconst mesesDesdePrimera = mesesEntre(primera, ahora);\n\t\tif (ventanaMeses < mesesMinimos) continue;\n\n\t\tconst anios = new Set(g.eventos.map((e) => e._fecha.getUTCFullYear()));\n\t\tconst tipos = [...new Set(g.eventos.map((e) => e.tipo))];\n\t\tconst pesoMax = Math.max(...g.eventos.map((e) => TIPOS[e.tipo]?.peso ?? 0.3));\n\n\t\t// Solo actos de administraciones ajenas al ISD dejan corriendo su\n\t\t// prescripcion; si hay actos del Estado o de la CCAA, no se afirma nada.\n\t\tconst soloTributosLocales = g.eventos.every((e) =>\n\t\t\tTRIBUTOS_NO_ISD.test(e.titulo ?? ''),\n\t\t);\n\n\t\tconst ultimoEvento = g.eventos[g.eventos.length - 1];\n\t\tconst geo = agregarGeo(g.eventos);\n\n\t\tcasos.push({\n\t\t\tclave: g.clave,\n\t\t\tcausante: elegirNombre([...g.nombres]),\n\t\t\tnombresVistos: [...g.nombres],\n\t\t\tnifFragmentos: [...g.nifs],\n\t\t\tprimeraAparicion: primera.toISOString().slice(0, 10),\n\t\t\tultimaAparicion: ultima.toISOString().slice(0, 10),\n\t\t\tventanaMeses: Math.round(ventanaMeses),\n\t\t\tmesesDesdePrimera: Math.round(mesesDesdePrimera),\n\t\t\tnumEventos: g.eventos.length,\n\t\t\taniosDistintos: anios.size,\n\t\t\ttipos,\n\t\t\tpesoMax,\n\t\t\tprovincia: geo.provincia,\n\t\t\tisla: geo.isla,\n\t\t\tmunicipio: geo.municipio,\n\t\t\tviaSugerida: TIPOS[ultimoEvento.tipo]?.via ?? '',\n\t\t\trevisarPrescripcionISD:\n\t\t\t\tmesesDesdePrimera >= MESES_PRESCRIPCION_ISD && soloTributosLocales,\n\t\t\teventos: g.eventos.map(({ _fecha, ...resto }) => resto),\n\t\t});\n\t}\n\n\treturn casos.sort((a, b) => b.ventanaMeses - a.ventanaMeses);\n}\n\n// ===== src/score.js =====\n/**\n * Priorizacion de casos. La puntuacion ordena el trabajo del despacho;\n * no sustituye la due diligence, que exige nota simple e inspeccion.\n */\n\n/**\n * @param {object} caso Salida de detectarPersistentes().\n * @returns {{puntos: number, motivos: string[]}}\n */\nfunction puntuar(caso) {\n\tconst motivos = [];\n\tlet puntos = 0;\n\n\t// Certeza del acto administrativo de mayor peso.\n\tpuntos += caso.pesoMax * 30;\n\tmotivos.push(`certeza del acto: +${(caso.pesoMax * 30).toFixed(0)}`);\n\n\t// Ventana acreditada de no aceptacion, saturada a 96 meses.\n\tconst ventana = Math.min(caso.ventanaMeses, 96) / 96;\n\tpuntos += ventana * 25;\n\tmotivos.push(`ventana de ${caso.ventanaMeses} meses: +${(ventana * 25).toFixed(0)}`);\n\n\t// Anos distintos: separa persistencia real de campana puntual.\n\tconst anios = Math.min(caso.aniosDistintos, 5) / 5;\n\tpuntos += anios * 20;\n\tmotivos.push(`${caso.aniosDistintos} anos distintos: +${(anios * 20).toFixed(0)}`);\n\n\t// Expediente del Estado: certeza maxima de que nadie comparecio.\n\tif (caso.tipos.includes('ABINTESTATO_INCOACION')) {\n\t\tpuntos += 15;\n\t\tmotivos.push('expediente de abintestato del Estado: +15');\n\t}\n\n\t// Un inmueble ya identificado ahorra la fase mas costosa.\n\tif (caso.tipos.some((t) => t === 'SUBASTA' || t === 'EMBARGO')) {\n\t\tpuntos += 10;\n\t\tmotivos.push('inmueble ya identificado y trabado: +10');\n\t}\n\n\t// Municipio concreto frente a mera provincia.\n\tif (caso.municipio) {\n\t\tpuntos += 5;\n\t\tmotivos.push(`municipio identificado (${caso.municipio}): +5`);\n\t}\n\n\t// NIF parcial: permite desambiguar homonimos ante el registro.\n\tif (caso.nifFragmentos.length === 1) {\n\t\tpuntos += 5;\n\t\tmotivos.push('fragmento de NIF unico: +5');\n\t}\n\n\tif (caso.revisarPrescripcionISD) {\n\t\tmotivos.push('revisar posible prescripcion del ISD (no puntua)');\n\t}\n\n\t// Homonimia: varios NIF bajo la misma clave de nombre.\n\tif (caso.nifFragmentos.length > 1) {\n\t\tpuntos -= 10;\n\t\tmotivos.push('posible homonimia, varios NIF: -10');\n\t}\n\n\treturn { puntos: Math.round(Math.max(0, Math.min(100, puntos))), motivos };\n}\n\n// ---------------------------------------------------------------------------\n// De sumario del BOE a eventos indexables.\n//\n// El nodo HTTP corre una vez por fecha y, con \"Always Output Data\" y\n// \"Continue on Error\" activos, emite un item incluso el dia que falla. Eso\n// mantiene alineados sus items con los del nodo de fechas, que es como se\n// recupera la fecha de cada sumario.\n// ---------------------------------------------------------------------------\n\nfunction fechaDelSumario(json, respaldo) {\n  const meta = json?.data?.sumario?.metadatos?.fecha_publicacion;\n  if (typeof meta === 'string' && /^\\d{8}$/.test(meta)) return aFechaIso(meta);\n  return respaldo;\n}\n\nconst fechasPedidas = $('Fechas a consultar').all();\nconst entradas = $input.all();\nconst anuncios = [];\n\nfor (let i = 0; i < entradas.length; i++) {\n  const cuerpo = entradas[i].json;\n  const respaldo = fechasPedidas[i]?.json?.fecha;\n  if (!respaldo) continue;\n  anuncios.push(...extraerAnuncios(cuerpo, fechaDelSumario(cuerpo, respaldo)));\n}\n\nconst { eventos, sinCausante, descartados } = procesarAnuncios(anuncios);\n\nconsole.log(\n  `${anuncios.length} anuncios leidos | ${eventos.length} eventos | ` +\n  `${sinCausante.length} sin causante | ${descartados} descartados`\n);\n\nreturn [\n  ...eventos.map((e) => ({\n    json: {\n      destino: 'evento',\n      id: e.id,\n      fecha: e.fecha,\n      fuente: e.fuente,\n      titulo: e.titulo,\n      departamento: e.departamento,\n      url: e.url,\n      url_pdf: e.urlPdf,\n      tipo: e.tipo,\n      peso: e.peso,\n      cierre: e.cierre,\n      causante: e.causante,\n      clave_causante: personKey(e.causante),\n      marcador: e.marcador,\n      provincia: e.provincia,\n      isla: e.isla,\n      municipio: e.municipio,\n      evidencia_geo: e.evidenciaGeo,\n    },\n  })),\n  ...sinCausante.map((e) => ({\n    json: {\n      destino: 'sin_causante',\n      id: e.id,\n      fecha: e.fecha,\n      titulo: e.titulo,\n      tipo: e.tipo,\n      url: e.url,\n      url_pdf: e.urlPdf,\n      provincia: e.provincia,\n      isla: e.isla,\n      municipio: e.municipio,\n    },\n  })),\n];\n"
+      },
+      "id": "procesar-anuncios",
+      "name": "Procesar anuncios",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        160,
+        300
+      ],
+      "notes": "Generado por bin/build-workflow.mjs desde src/. No editar a mano."
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.destino }}",
+                    "rightValue": "evento",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "evento"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.destino }}",
+                    "rightValue": "sin_causante",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "sin_causante"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "separar-destino",
+      "name": "Separar destino",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        360,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "evento"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "matchingColumns": [
+            "id"
+          ],
+          "value": {}
+        },
+        "options": {
+          "skipOnConflict": true
+        }
+      },
+      "id": "guardar-eventos",
+      "name": "Guardar eventos",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        580,
+        200
+      ],
+      "alwaysOutputData": true,
+      "notes": "skipOnConflict hace idempotente la recaptura de dias anteriores."
+    },
+    {
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "evento_sin_causante"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "matchingColumns": [
+            "id"
+          ],
+          "value": {}
+        },
+        "options": {
+          "skipOnConflict": true
+        }
+      },
+      "id": "guardar-sin-causante",
+      "name": "Guardar sin causante",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        580,
+        420
+      ],
+      "alwaysOutputData": true,
+      "notes": "Abintestatos y similares: el causante esta en el PDF, no en el titulo. Revision manual."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, fecha::text AS fecha, causante, titulo, tipo,\n       provincia, isla, municipio, fuente, url\nFROM evento\nORDER BY fecha;",
+        "options": {}
+      },
+      "id": "leer-corpus-completo",
+      "name": "Leer corpus completo",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        800,
+        200
+      ],
+      "notes": "La ventana de no aceptacion solo se mide sobre la historia acumulada."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// ===== src/normalize.js =====\n/**\n * Normalizacion de texto de boletines oficiales.\n *\n * Los edictos escriben el mismo nombre de muchas formas distintas\n * (\"D. JOSE PEREZ GARCIA\", \"PEREZ GARCIA, JOSE\", \"Jose Perez Garcia\"),\n * por lo que agrupar por cadena literal produce falsos negativos.\n * La clave de agrupacion es el conjunto ordenado de tokens del nombre.\n */\n\nconst TRATAMIENTOS = [\n\t'DON',\n\t'DONA',\n\t'D',\n\t'DA',\n\t'DNA',\n\t'SR',\n\t'SRA',\n\t'SRES',\n\t'VDA',\n\t'VIUDA',\n];\n\nconst PARTICULAS = ['DE', 'DEL', 'LA', 'LAS', 'LOS', 'Y', 'E', 'DA', 'DO'];\n\nconst SUFIJOS_SOCIETARIOS =\n\t/\\b(S\\.?\\s?L\\.?U?|S\\.?\\s?A\\.?U?|S\\.?\\s?C\\.?\\s?P|S\\.?\\s?COOP|C\\.?\\s?B|A\\.?\\s?I\\.?\\s?E|U\\.?\\s?T\\.?\\s?E|LTD|GMBH|INC)\\b/;\n\n/** Quita tildes y diacriticos, preservando la N de \"N con virgulilla\" como N. */\nfunction stripAccents(texto) {\n\treturn texto\n\t\t.normalize('NFD')\n\t\t.replace(/[̀-ͯ]/g, '')\n\t\t.replace(/Ñ|ñ/g, 'N');\n}\n\n/** Mayusculas, sin tildes, sin puntuacion, espacios colapsados. */\nfunction normalizeText(texto) {\n\tif (typeof texto !== 'string') return '';\n\treturn stripAccents(texto)\n\t\t.toUpperCase()\n\t\t.replace(/[^A-Z0-9\\s]/g, ' ')\n\t\t.replace(/\\s+/g, ' ')\n\t\t.trim();\n}\n\n/** true si la cadena parece una razon social y no una persona fisica. */\nfunction pareceSociedad(nombre) {\n\treturn SUFIJOS_SOCIETARIOS.test(normalizeText(nombre).replace(/\\s/g, ' '));\n}\n\n/**\n * Reduce un nombre a sus tokens significativos: sin tratamientos,\n * sin particulas y sin iniciales sueltas.\n */\nfunction nameTokens(nombre) {\n\tconst normalizado = normalizeText(nombre);\n\tif (!normalizado) return [];\n\n\t// \"APELLIDO1 APELLIDO2, NOMBRE\" -> \"NOMBRE APELLIDO1 APELLIDO2\"\n\tconst conComa = stripAccents(String(nombre)).toUpperCase().split(',');\n\tconst base =\n\t\tconComa.length === 2 && conComa[1].trim()\n\t\t\t? normalizeText(`${conComa[1]} ${conComa[0]}`)\n\t\t\t: normalizado;\n\n\treturn base\n\t\t.split(' ')\n\t\t.filter((t) => t.length > 1)\n\t\t.filter((t) => !TRATAMIENTOS.includes(t))\n\t\t.filter((t) => !PARTICULAS.includes(t));\n}\n\n/**\n * Clave de agrupacion de una persona. Independiente del orden en que\n * el edicto haya escrito nombre y apellidos.\n */\nfunction personKey(nombre) {\n\tconst tokens = nameTokens(nombre);\n\tif (tokens.length < 2) return '';\n\treturn [...tokens].sort().join('-');\n}\n\n/**\n * Fragmento de NIF/NIE visible en un edicto. La Administracion publica\n * el documento parcialmente enmascarado (art. 112 LGT y criterios AEPD),\n * p. ej. \"***1234**\" o \"42.***.123-X\". Devuelve los digitos hallados,\n * que sirven para desambiguar homonimos.\n */\nfunction nifFragment(texto) {\n\tif (typeof texto !== 'string') return '';\n\tconst candidatos = stripAccents(texto)\n\t\t.toUpperCase()\n\t\t.match(/[0-9*X.\\-]{6,}/g);\n\tif (!candidatos) return '';\n\tfor (const c of candidatos) {\n\t\tconst digitos = c.replace(/\\D/g, '');\n\t\tif (digitos.length >= 4 && digitos.length <= 9) return digitos;\n\t}\n\treturn '';\n}\n\n// ===== src/classify.js =====\n/**\n * Clasificacion del tipo de acto administrativo o judicial publicado.\n *\n * El tipo importa por dos razones: mide la certeza de que la herencia sigue\n * sin aceptar, y determina la via de adquisicion aplicable.\n */\n\n\n/**\n * `cierre: true` marca los eventos que extinguen el caso: la herencia ya\n * ha sido adjudicada y deja de ser una herencia sin aceptar.\n */\nconst TIPOS = {\n\tABINTESTATO_INCOACION: {\n\t\tpeso: 1.0,\n\t\tcierre: false,\n\t\tvia: 'Seguimiento del expediente del Estado (art. 20 LPAP)',\n\t\tdescripcion:\n\t\t\t'El Estado ha abierto expediente por no haber comparecido heredero alguno. Certeza maxima de no aceptacion.',\n\t},\n\tABINTESTATO_RESOLUCION: {\n\t\tpeso: 0.9,\n\t\tcierre: true,\n\t\tvia: 'Compra en enajenacion posterior del Estado',\n\t\tdescripcion:\n\t\t\t'Bienes ya adjudicados a la Administracion General del Estado. El caso se cierra y pasa a seguimiento de subasta.',\n\t},\n\tSUBASTA: {\n\t\tpeso: 0.9,\n\t\tcierre: false,\n\t\tvia: 'Puja en subasta',\n\t\tdescripcion: 'Enajenacion forzosa de inmueble. Titulo limpio.',\n\t},\n\tEMBARGO: {\n\t\tpeso: 0.85,\n\t\tcierre: false,\n\t\tvia: 'Seguimiento hasta subasta',\n\t\tdescripcion:\n\t\t\t'Diligencia de embargo sobre inmueble. Antesala de la subasta.',\n\t},\n\tNOTIF_COMPARECENCIA: {\n\t\tpeso: 0.8,\n\t\tcierre: false,\n\t\tvia: 'Cesion de derechos hereditarios (arts. 1000 y 1067 CC)',\n\t\tdescripcion:\n\t\t\t'Notificacion por edicto al haber resultado infructuosa la personal (art. 112 LGT). Nadie ha comparecido.',\n\t},\n\tAPREMIO: {\n\t\tpeso: 0.8,\n\t\tcierre: false,\n\t\tvia: 'Cesion de derechos hereditarios',\n\t\tdescripcion: 'Providencia de apremio por deuda impagada.',\n\t},\n\tJUDICIAL_YACENTE: {\n\t\tpeso: 0.75,\n\t\tcierre: false,\n\t\tvia: 'Cesion de derechos, previa identificacion judicial',\n\t\tdescripcion:\n\t\t\t'Procedimiento judicial dirigido contra la herencia yacente o herederos desconocidos.',\n\t},\n\tDISCIPLINA_URBANISTICA: {\n\t\tpeso: 0.6,\n\t\tcierre: false,\n\t\tvia: 'Cesion de derechos; valorar coste de ejecucion',\n\t\tdescripcion:\n\t\t\t'Orden de ejecucion, ruina o restauracion de la legalidad. Indicio de abandono.',\n\t},\n\tOTRO: {\n\t\tpeso: 0.3,\n\t\tcierre: false,\n\t\tvia: 'Por determinar',\n\t\tdescripcion: 'Mencion a herederos sin acto identificable.',\n\t},\n};\n\nconst REGLAS = [\n\t[\n\t\t'ABINTESTATO_RESOLUCION',\n\t\t/\\b(?:RESOLUCION|RESUELVE)\\b[\\s\\S]{0,140}\\bABINTESTATO\\b|\\bABINTESTATO\\b[\\s\\S]{0,140}\\b(?:ADJUDICACION|ADJUDICANDO|DECLARACION\\s+DE\\s+HEREDERO\\s+ABINTESTATO\\s+Y\\s+ADJUDICACION)\\b/,\n\t],\n\t[\n\t\t'ABINTESTATO_INCOACION',\n\t\t/\\bABINTESTATO\\b[\\s\\S]{0,160}\\b(?:INCOACION|INICIO|ACUERDO\\s+DE\\s+INCOACION|ACUERDO\\s+DE\\s+INICIO)\\b|\\b(?:INCOACION|ACUERDO\\s+DE\\s+INICIO)\\b[\\s\\S]{0,160}\\bABINTESTATO\\b/,\n\t],\n\t['SUBASTA', /\\bSUBASTA\\b|\\bENAJENACION\\s+MEDIANTE\\b|\\bADJUDICACION\\s+DIRECTA\\b/],\n\t['EMBARGO', /\\bEMBARGO\\b|\\bANOTACION\\s+PREVENTIVA\\s+DE\\s+EMBARGO\\b/],\n\t[\n\t\t'DISCIPLINA_URBANISTICA',\n\t\t/\\bDECLARACION\\s+DE\\s+RUINA\\b|\\bORDEN\\s+DE\\s+EJECUCION\\b|\\bRESTAURACION\\s+DE\\s+LA\\s+LEGALIDAD\\b|\\bDISCIPLINA\\s+URBANISTICA\\b|\\bEDIFICACION\\s+RUINOSA\\b/,\n\t],\n\t[\n\t\t'JUDICIAL_YACENTE',\n\t\t/\\bJUZGADO\\b|\\bPROCEDIMIENTO\\s+ORDINARIO\\b|\\bJUICIO\\s+MONITORIO\\b|\\bEJECUCION\\s+HIPOTECARIA\\b|\\bDEMANDA\\b/,\n\t],\n\t['APREMIO', /\\bPROVIDENCIA\\s+DE\\s+APREMIO\\b|\\bVIA\\s+EJECUTIVA\\b|\\bAPREMIO\\b/],\n\t[\n\t\t'NOTIF_COMPARECENCIA',\n\t\t/\\bNOTIFICACION\\s+POR\\s+COMPARECENCIA\\b|\\bCITACION\\s+PARA\\s+NOTIFICACION\\b|\\bART(?:ICULO)?\\s*112\\b|\\bNOTIFICACION\\s+COLECTIVA\\b|\\bNOTIFICACION\\b/,\n\t],\n];\n\n/**\n * @param {string} texto Titulo y, si se dispone, cuerpo del anuncio.\n * @returns {{tipo: keyof TIPOS, peso: number, cierre: boolean, via: string}}\n */\nfunction clasificar(texto) {\n\tconst plano = normalizeText(texto);\n\tfor (const [tipo, re] of REGLAS) {\n\t\tif (re.test(plano)) {\n\t\t\tconst meta = TIPOS[tipo];\n\t\t\treturn { tipo, peso: meta.peso, cierre: meta.cierre, via: meta.via };\n\t\t}\n\t}\n\tconst meta = TIPOS.OTRO;\n\treturn { tipo: 'OTRO', peso: meta.peso, cierre: meta.cierre, via: meta.via };\n}\n\n// ===== src/geo-canarias.js =====\n/**\n * Ambito territorial: las dos provincias canarias, sus islas y sus\n * 88 municipios. Canarias carece de derecho civil propio, por lo que rige\n * el Codigo Civil comun y la sucesion intestada sin herederos hasta el\n * cuarto grado corresponde a la Administracion General del Estado\n * (art. 956-958 CC y art. 20 Ley 33/2003), no a la Comunidad Autonoma.\n * El organo competente es por tanto la Delegacion de Economia y Hacienda\n * de cada provincia.\n */\n\n\nconst PROVINCIAS = ['LAS PALMAS', 'SANTA CRUZ DE TENERIFE'];\n\nconst ISLAS = {\n\tTENERIFE: 'SANTA CRUZ DE TENERIFE',\n\t'LA PALMA': 'SANTA CRUZ DE TENERIFE',\n\t'LA GOMERA': 'SANTA CRUZ DE TENERIFE',\n\t'EL HIERRO': 'SANTA CRUZ DE TENERIFE',\n\t'GRAN CANARIA': 'LAS PALMAS',\n\tLANZAROTE: 'LAS PALMAS',\n\tFUERTEVENTURA: 'LAS PALMAS',\n\t'LA GRACIOSA': 'LAS PALMAS',\n};\n\n/** Municipio -> isla. */\nconst MUNICIPIOS = {\n\t// Tenerife (31)\n\tADEJE: 'TENERIFE',\n\tARAFO: 'TENERIFE',\n\tARICO: 'TENERIFE',\n\tARONA: 'TENERIFE',\n\t'BUENAVISTA DEL NORTE': 'TENERIFE',\n\tCANDELARIA: 'TENERIFE',\n\tFASNIA: 'TENERIFE',\n\tGARACHICO: 'TENERIFE',\n\t'GRANADILLA DE ABONA': 'TENERIFE',\n\t'LA GUANCHA': 'TENERIFE',\n\t'GUIA DE ISORA': 'TENERIFE',\n\tGUIMAR: 'TENERIFE',\n\t'ICOD DE LOS VINOS': 'TENERIFE',\n\t'LA MATANZA DE ACENTEJO': 'TENERIFE',\n\t'LA OROTAVA': 'TENERIFE',\n\t'PUERTO DE LA CRUZ': 'TENERIFE',\n\t'LOS REALEJOS': 'TENERIFE',\n\t'EL ROSARIO': 'TENERIFE',\n\t'SAN CRISTOBAL DE LA LAGUNA': 'TENERIFE',\n\t'SAN JUAN DE LA RAMBLA': 'TENERIFE',\n\t'SAN MIGUEL DE ABONA': 'TENERIFE',\n\t'SANTA CRUZ DE TENERIFE': 'TENERIFE',\n\t'SANTA URSULA': 'TENERIFE',\n\t'SANTIAGO DEL TEIDE': 'TENERIFE',\n\t'EL SAUZAL': 'TENERIFE',\n\t'LOS SILOS': 'TENERIFE',\n\tTACORONTE: 'TENERIFE',\n\t'EL TANQUE': 'TENERIFE',\n\tTEGUESTE: 'TENERIFE',\n\t'LA VICTORIA DE ACENTEJO': 'TENERIFE',\n\tVILAFLOR: 'TENERIFE',\n\t// Gran Canaria (21)\n\tAGAETE: 'GRAN CANARIA',\n\tAGUIMES: 'GRAN CANARIA',\n\t'LA ALDEA DE SAN NICOLAS': 'GRAN CANARIA',\n\tARTENARA: 'GRAN CANARIA',\n\tARUCAS: 'GRAN CANARIA',\n\tFIRGAS: 'GRAN CANARIA',\n\tGALDAR: 'GRAN CANARIA',\n\tINGENIO: 'GRAN CANARIA',\n\tMOGAN: 'GRAN CANARIA',\n\tMOYA: 'GRAN CANARIA',\n\t'LAS PALMAS DE GRAN CANARIA': 'GRAN CANARIA',\n\t'SAN BARTOLOME DE TIRAJANA': 'GRAN CANARIA',\n\t'SANTA BRIGIDA': 'GRAN CANARIA',\n\t'SANTA LUCIA DE TIRAJANA': 'GRAN CANARIA',\n\t'SANTA MARIA DE GUIA': 'GRAN CANARIA',\n\tTEJEDA: 'GRAN CANARIA',\n\tTELDE: 'GRAN CANARIA',\n\tTEROR: 'GRAN CANARIA',\n\tVALLESECO: 'GRAN CANARIA',\n\tVALSEQUILLO: 'GRAN CANARIA',\n\t'VEGA DE SAN MATEO': 'GRAN CANARIA',\n\t// Lanzarote (7)\n\tARRECIFE: 'LANZAROTE',\n\tHARIA: 'LANZAROTE',\n\t'SAN BARTOLOME': 'LANZAROTE',\n\tTEGUISE: 'LANZAROTE',\n\tTIAS: 'LANZAROTE',\n\tTINAJO: 'LANZAROTE',\n\tYAIZA: 'LANZAROTE',\n\t// Fuerteventura (6)\n\tANTIGUA: 'FUERTEVENTURA',\n\tBETANCURIA: 'FUERTEVENTURA',\n\t'LA OLIVA': 'FUERTEVENTURA',\n\tPAJARA: 'FUERTEVENTURA',\n\t'PUERTO DEL ROSARIO': 'FUERTEVENTURA',\n\tTUINEJE: 'FUERTEVENTURA',\n\t// La Palma (14)\n\tBARLOVENTO: 'LA PALMA',\n\t'BRENA ALTA': 'LA PALMA',\n\t'BRENA BAJA': 'LA PALMA',\n\t'FUENCALIENTE DE LA PALMA': 'LA PALMA',\n\tGARAFIA: 'LA PALMA',\n\t'LOS LLANOS DE ARIDANE': 'LA PALMA',\n\t'EL PASO': 'LA PALMA',\n\tPUNTAGORDA: 'LA PALMA',\n\tPUNTALLANA: 'LA PALMA',\n\t'SAN ANDRES Y SAUCES': 'LA PALMA',\n\t'SANTA CRUZ DE LA PALMA': 'LA PALMA',\n\tTAZACORTE: 'LA PALMA',\n\tTIJARAFE: 'LA PALMA',\n\t'VILLA DE MAZO': 'LA PALMA',\n\t// La Gomera (6)\n\tAGULO: 'LA GOMERA',\n\tALAJERO: 'LA GOMERA',\n\tHERMIGUA: 'LA GOMERA',\n\t'SAN SEBASTIAN DE LA GOMERA': 'LA GOMERA',\n\t'VALLE GRAN REY': 'LA GOMERA',\n\tVALLEHERMOSO: 'LA GOMERA',\n\t// El Hierro (3)\n\tFRONTERA: 'EL HIERRO',\n\t'EL PINAR DE EL HIERRO': 'EL HIERRO',\n\tVALVERDE: 'EL HIERRO',\n};\n\n/** Municipios ordenados de mas largo a mas corto: evita que \"SAN BARTOLOME\"\n *  capture antes que \"SAN BARTOLOME DE TIRAJANA\". */\nconst MUNICIPIOS_ORDENADOS = Object.keys(MUNICIPIOS).sort(\n\t(a, b) => b.length - a.length,\n);\n\n/** Referencia catastral cuyos dos primeros digitos son el codigo provincial. */\nconst RE_REF_CATASTRAL = /\\b(\\d{2})[0-9A-Z]{5,18}\\b/g;\n\nconst PROV_POR_CODIGO = { 35: 'LAS PALMAS', 38: 'SANTA CRUZ DE TENERIFE' };\n\n/**\n * Localiza un anuncio en Canarias.\n *\n * @param {string} texto\n * @returns {{enCanarias: boolean, provincia: string, isla: string, municipio: string, evidencia: string}}\n */\nfunction localizar(texto) {\n\tconst plano = normalizeText(texto);\n\tconst vacio = {\n\t\tenCanarias: false,\n\t\tprovincia: '',\n\t\tisla: '',\n\t\tmunicipio: '',\n\t\tevidencia: '',\n\t};\n\tif (!plano) return vacio;\n\n\tfor (const municipio of MUNICIPIOS_ORDENADOS) {\n\t\tif (plano.includes(municipio)) {\n\t\t\tconst isla = MUNICIPIOS[municipio];\n\t\t\treturn {\n\t\t\t\tenCanarias: true,\n\t\t\t\tprovincia: ISLAS[isla],\n\t\t\t\tisla,\n\t\t\t\tmunicipio,\n\t\t\t\tevidencia: `municipio:${municipio}`,\n\t\t\t};\n\t\t}\n\t}\n\n\tfor (const [isla, provincia] of Object.entries(ISLAS)) {\n\t\tif (plano.includes(isla)) {\n\t\t\treturn {\n\t\t\t\tenCanarias: true,\n\t\t\t\tprovincia,\n\t\t\t\tisla,\n\t\t\t\tmunicipio: '',\n\t\t\t\tevidencia: `isla:${isla}`,\n\t\t\t};\n\t\t}\n\t}\n\n\tfor (const provincia of PROVINCIAS) {\n\t\tif (plano.includes(provincia)) {\n\t\t\treturn {\n\t\t\t\tenCanarias: true,\n\t\t\t\tprovincia,\n\t\t\t\tisla: '',\n\t\t\t\tmunicipio: '',\n\t\t\t\tevidencia: `provincia:${provincia}`,\n\t\t\t};\n\t\t}\n\t}\n\n\t// Ultimo recurso: codigo provincial de una referencia catastral.\n\tRE_REF_CATASTRAL.lastIndex = 0;\n\tlet m;\n\twhile ((m = RE_REF_CATASTRAL.exec(plano)) !== null) {\n\t\tconst provincia = PROV_POR_CODIGO[Number(m[1])];\n\t\tif (provincia) {\n\t\t\treturn {\n\t\t\t\tenCanarias: true,\n\t\t\t\tprovincia,\n\t\t\t\tisla: '',\n\t\t\t\tmunicipio: '',\n\t\t\t\tevidencia: `refcat:${m[0]}`,\n\t\t\t};\n\t\t}\n\t}\n\n\treturn vacio;\n}\n\nconst TOTAL_MUNICIPIOS = MUNICIPIOS_ORDENADOS.length;\n\n// ===== src/patterns.js =====\n/**\n * Deteccion del rastro documental de una herencia sin aceptar.\n *\n * Premisa del metodo: la no-aceptacion de una herencia es un hecho negativo\n * y no consultable -- la aceptacion se formaliza ante notario y no es publica.\n * Lo que si es publico es la huella que deja: cuando nadie comparece, la\n * Administracion se ve obligada a dirigirse al causante fallecido mediante\n * formulas nominativas (\"HEREDEROS DE ...\", \"HERENCIA YACENTE DE ...\") y a\n * notificar por edicto en boletin oficial por imposibilidad de localizacion.\n *\n * Cada aparicion de esas formulas es, por tanto, prueba publica de que en esa\n * fecha la herencia seguia sin aceptar.\n */\n\n\n/**\n * Palabras que en un edicto marcan el final del nombre y el comienzo de la\n * descripcion del acto, del bien o del domicilio.\n */\nconst CORTE_NOMBRE =\n\t/\\b(?:CON\\s+(?:NIF|DNI|CIF|NIE)|NIF|DNI|CIF|NIE|EXPEDIENTE|EXPTE|POR\\s+IMPORTE|IMPORTE|REFERENCIA\\s+CATASTRAL|REF\\s+CATASTRAL|TERMINO\\s+MUNICIPAL|TERMINO|MUNICIPIO|PROVINCIA|ISLA|SITO|SITA|SITUADO|SITUADA|FINCA|BIEN\\s+INMUEBLE|INMUEBLE|CALLE|PLAZA|AVENIDA|CARRETERA|CAMINO|POLIGONO|PARCELA|DOMICILIO|CLAVE\\s+DE\\s+LIQUIDACION|LIQUIDACION|DEUDA|PROCEDIMIENTO|CONCEPTO|IMPUESTO|ASI\\s+COMO|Y\\s+OTROS|Y\\s+A\\s+CUANTOS|CUYO\\s+ULTIMO|EN\\s+CONCEPTO|EN\\s+RELACION|EN\\s+VIRTUD|APREMIO|EMBARGO|NOTIFICACION|SUBASTA)\\b/;\n\n/** Tratamientos que preceden al nombre y no forman parte de el. */\nconst PREFIJO_TRATAMIENTO = /^(?:D|DON|DNA|DONA|DA|SR|SRA|SRES|VDA|VIUDA)\\.?\\s+/;\n\n/**\n * Terminos que delatan que un segmento posterior a una coma describe el acto\n * o el bien, y no la continuacion de un nombre invertido.\n */\nconst SEGMENTO_NO_NOMBRE =\n\t/\\b(?:REFERENCIA|CATASTRAL|TERMINO|MUNICIPAL|MUNICIPIO|PROVINCIA|ISLA|NIF|DNI|CIF|NIE|EXPEDIENTE|EXPTE|IMPORTE|DEUDA|CALLE|PLAZA|AVENIDA|FINCA|INMUEBLE|POLIGONO|PARCELA|SITO|SITA|DOMICILIO|CONCEPTO|IMPUESTO|APREMIO|EMBARGO|SUBASTA|LIQUIDACION|PROCEDIMIENTO|OTROS|CUANTOS)\\b/;\n\n/**\n * Marcadores nominativos. `peso` refleja cuanta certeza aporta la formula\n * sobre que existe un causante fallecido cuya herencia nadie ha aceptado.\n */\nconst MARCADORES = [\n\t{\n\t\tid: 'HERENCIA_YACENTE',\n\t\tpeso: 1.0,\n\t\tre: /\\bHERENCIA(?:S)?\\s+YACENTE(?:S)?\\s+(?:Y\\s+(?:LOS\\s+)?(?:IGNORADOS\\s+|DESCONOCIDOS\\s+)?HEREDEROS\\s+(?:DESCONOCIDOS\\s+)?)?(?:DE|DEL)\\s+/g,\n\t},\n\t{\n\t\tid: 'HEREDEROS_DESCONOCIDOS',\n\t\tpeso: 1.0,\n\t\tre: /\\b(?:IGNORADOS|DESCONOCIDOS|INCIERTOS)\\s+HEREDEROS\\s+(?:DE|DEL)\\s+/g,\n\t},\n\t{\n\t\tid: 'HEREDEROS_DESCONOCIDOS_POST',\n\t\tpeso: 1.0,\n\t\tre: /\\bHEREDEROS\\s+(?:DESCONOCIDOS|IGNORADOS|INCIERTOS)\\s+(?:DE|DEL)\\s+/g,\n\t},\n\t{\n\t\tid: 'HEREDEROS_DE',\n\t\tpeso: 0.8,\n\t\tre: /\\b(?:HEREDEROS|HDROS|HROS|HDOS)\\s*\\.?\\s+(?:DE|DEL)\\s+/g,\n\t},\n\t{ id: 'CAUSAHABIENTES', peso: 0.8, re: /\\bCAUSAHABIENTES\\s+(?:DE|DEL)\\s+/g },\n\t{ id: 'SUCESORES_DE', peso: 0.5, re: /\\bSUCESORES\\s+(?:DE|DEL)\\s+/g },\n\t{ id: 'ABINTESTATO', peso: 1.0, re: /\\bHEREDERO\\s+ABINTESTATO\\b/g },\n];\n\n/**\n * Normaliza conservando la puntuacion estructural. La coma es significativa:\n * separa la forma registral \"APELLIDOS, NOMBRE\" y, la segunda, cierra el\n * nombre y abre la descripcion del acto.\n */\nfunction prepararTexto(texto) {\n\treturn stripAccents(String(texto))\n\t\t.toUpperCase()\n\t\t.replace(/[^A-Z0-9,;:.()\\-\\/\\s]/g, ' ')\n\t\t.replace(/\\s+/g, ' ')\n\t\t.trim();\n}\n\n/** true si el segmento puede ser la continuacion de un nombre invertido. */\nfunction esContinuacionDeNombre(segmento) {\n\tconst limpio = segmento.trim();\n\tif (!limpio || /\\d/.test(limpio)) return false;\n\tif (SEGMENTO_NO_NOMBRE.test(limpio)) return false;\n\tconst tokens = limpio.split(' ').filter((t) => t.length > 1);\n\treturn tokens.length >= 1 && tokens.length <= 3;\n}\n\n/**\n * Aisla el nombre del causante en el texto que sigue al marcador.\n * Acepta tanto \"NOMBRE APELLIDOS\" como la forma registral invertida\n * \"APELLIDOS, NOMBRE\", y descarta todo lo que venga despues.\n */\nfunction limpiarNombre(bruto) {\n\tlet resto = prepararTexto(bruto).slice(0, 140);\n\tresto = resto.replace(PREFIJO_TRATAMIENTO, '');\n\n\tconst segmentos = resto.split(/[,;:.]/);\n\tlet candidato = segmentos[0] ?? '';\n\tif (segmentos[1] && esContinuacionDeNombre(segmentos[1])) {\n\t\tcandidato = `${candidato} ${segmentos[1]}`;\n\t}\n\n\tconst corte = candidato.search(CORTE_NOMBRE);\n\tif (corte > 0) candidato = candidato.slice(0, corte);\n\n\treturn normalizeText(candidato)\n\t\t.replace(/\\s+\\d[\\d\\s]*$/, '')\n\t\t.trim();\n}\n\nfunction nombreValido(nombre) {\n\tif (nombre.length < 5 || nombre.length > 80) return false;\n\tconst tokens = nombre.split(' ').filter((t) => t.length > 1);\n\tif (tokens.length < 2 || tokens.length > 8) return false;\n\tif (pareceSociedad(nombre)) return false;\n\treturn true;\n}\n\n/**\n * Extrae los causantes mencionados en el texto de un anuncio.\n *\n * @param {string} texto Titulo o cuerpo del anuncio.\n * @returns {{nombre: string, marcador: string, peso: number}[]}\n */\nfunction extraerCausantes(texto) {\n\tconst plano = prepararTexto(texto);\n\tif (!plano) return [];\n\n\t/** @type {Map<string, {nombre: string, marcador: string, peso: number}>} */\n\tconst hallados = new Map();\n\n\tfor (const { id, peso, re } of MARCADORES) {\n\t\tre.lastIndex = 0;\n\t\tlet m;\n\t\twhile ((m = re.exec(plano)) !== null) {\n\t\t\t// El marcador de abintestato no va seguido del nombre: el causante\n\t\t\t// aparece en otra parte del anuncio y se resuelve por otro marcador.\n\t\t\tif (id === 'ABINTESTATO') {\n\t\t\t\tif (!hallados.has('__abintestato__')) {\n\t\t\t\t\thallados.set('__abintestato__', {\n\t\t\t\t\t\tnombre: '',\n\t\t\t\t\t\tmarcador: id,\n\t\t\t\t\t\tpeso,\n\t\t\t\t\t});\n\t\t\t\t}\n\t\t\t\tcontinue;\n\t\t\t}\n\n\t\t\tconst cola = plano.slice(m.index + m[0].length, m.index + m[0].length + 100);\n\t\t\t// El sufijo societario suele ir tras una coma (\"MANUEL DIAZ, S.L.\"),\n\t\t\t// que limpiarNombre descarta. Hay que mirarlo antes de segmentar.\n\t\t\tif (pareceSociedad(cola.split(/[;:]/)[0])) continue;\n\n\t\t\tconst nombre = limpiarNombre(cola);\n\t\t\tif (!nombreValido(nombre)) continue;\n\n\t\t\tconst previo = hallados.get(nombre);\n\t\t\tif (!previo || previo.peso < peso) {\n\t\t\t\thallados.set(nombre, { nombre, marcador: id, peso });\n\t\t\t}\n\t\t}\n\t}\n\n\treturn [...hallados.values()].filter((h) => h.nombre !== '');\n}\n\n/** true si el texto contiene alguna formula de herencia sin aceptar. */\nfunction tieneRastroHerencia(texto) {\n\tconst plano = prepararTexto(texto);\n\treturn MARCADORES.some(({ re }) => {\n\t\tre.lastIndex = 0;\n\t\treturn re.test(plano);\n\t});\n}\n\n// ===== src/parse-sumario.js =====\n/**\n * Lectura del sumario diario del BOE via su API oficial de datos abiertos.\n *\n *   GET https://www.boe.es/datosabiertos/api/boe/sumario/{YYYYMMDD}\n *   Accept: application/json\n *\n * La estructura anidada (diario > seccion > departamento > epigrafe > item)\n * no es estable: segun el dia, un nivel llega como objeto suelto o como\n * array, y algunos niveles faltan. En lugar de recorrer rutas fijas, se\n * recorre el arbol completo recogiendo todo nodo que tenga identificador y\n * titulo, arrastrando las etiquetas de seccion y departamento mas proximas.\n * Asi el parser sobrevive a los cambios de forma de la respuesta.\n */\n\nconst BOE_SUMARIO_URL = 'https://www.boe.es/datosabiertos/api/boe/sumario';\n\n/** Seccion V del BOE: \"Anuncios\". Es donde aparecen los edictos. */\nconst SECCION_ANUNCIOS = '5';\n\nfunction textoDe(valor) {\n\tif (typeof valor === 'string') return valor;\n\tif (valor && typeof valor === 'object') {\n\t\tif (typeof valor.texto === 'string') return valor.texto;\n\t\tif (typeof valor['#text'] === 'string') return valor['#text'];\n\t\tif (typeof valor._ === 'string') return valor._;\n\t}\n\treturn '';\n}\n\n/**\n * Recorre la respuesta y devuelve los anuncios en forma plana.\n *\n * @param {object} json Cuerpo de la respuesta de la API.\n * @param {string} fechaISO Fecha del sumario, YYYY-MM-DD.\n * @returns {{id: string, fecha: string, titulo: string, seccion: string, departamento: string, url: string, urlPdf: string}[]}\n */\nfunction extraerAnuncios(json, fechaISO) {\n\tconst salida = [];\n\tconst vistos = new Set();\n\n\tfunction descender(nodo, ctx) {\n\t\tif (Array.isArray(nodo)) {\n\t\t\tfor (const hijo of nodo) descender(hijo, ctx);\n\t\t\treturn;\n\t\t}\n\t\tif (!nodo || typeof nodo !== 'object') return;\n\n\t\tconst siguiente = { ...ctx };\n\t\tif (nodo.codigo || nodo.nombre) {\n\t\t\tconst etiqueta = textoDe(nodo.nombre) || String(nodo.codigo ?? '');\n\t\t\t// El primer nivel con codigo/nombre es la seccion; el siguiente,\n\t\t\t// el departamento emisor.\n\t\t\tif (!siguiente.seccion) {\n\t\t\t\tsiguiente.seccion = String(nodo.codigo ?? '');\n\t\t\t\tsiguiente.seccionNombre = etiqueta;\n\t\t\t} else if (!siguiente.departamento) {\n\t\t\t\tsiguiente.departamento = etiqueta;\n\t\t\t}\n\t\t}\n\t\tif (nodo.titulo && typeof nodo.titulo === 'object' && !nodo.identificador) {\n\t\t\tsiguiente.epigrafe = textoDe(nodo.titulo);\n\t\t}\n\n\t\tconst id = textoDe(nodo.identificador);\n\t\tconst titulo = textoDe(nodo.titulo);\n\t\tif (id && titulo && !vistos.has(id)) {\n\t\t\tvistos.add(id);\n\t\t\tsalida.push({\n\t\t\t\tid,\n\t\t\t\tfecha: fechaISO,\n\t\t\t\ttitulo,\n\t\t\t\tseccion: siguiente.seccion ?? '',\n\t\t\t\tdepartamento: siguiente.departamento ?? '',\n\t\t\t\tepigrafe: siguiente.epigrafe ?? '',\n\t\t\t\turl: textoDe(nodo.url_html) || `https://www.boe.es/diario_boe/txt.php?id=${id}`,\n\t\t\t\turlPdf: textoDe(nodo.url_pdf),\n\t\t\t\tfuente: 'BOE',\n\t\t\t});\n\t\t}\n\n\t\tfor (const [clave, valor] of Object.entries(nodo)) {\n\t\t\tif (clave === 'identificador' || clave === 'titulo') continue;\n\t\t\tif (valor && typeof valor === 'object') descender(valor, siguiente);\n\t\t}\n\t}\n\n\tdescender(json, {});\n\treturn salida;\n}\n\n/** YYYY-MM-DD -> YYYYMMDD */\nfunction aFechaBoe(fechaISO) {\n\treturn fechaISO.replaceAll('-', '');\n}\n\n/** YYYYMMDD -> YYYY-MM-DD */\nfunction aFechaIso(fechaBoe) {\n\treturn `${fechaBoe.slice(0, 4)}-${fechaBoe.slice(4, 6)}-${fechaBoe.slice(6, 8)}`;\n}\n\n/** Lista de fechas ISO entre dos extremos, inclusive. Domingos excluidos:\n *  el BOE no publica sumario. */\nfunction rangoFechas(desdeISO, hastaISO, { incluirDomingos = false } = {}) {\n\tconst fechas = [];\n\tconst fin = new Date(`${hastaISO}T00:00:00Z`);\n\tfor (\n\t\tlet d = new Date(`${desdeISO}T00:00:00Z`);\n\t\td <= fin;\n\t\td.setUTCDate(d.getUTCDate() + 1)\n\t) {\n\t\tif (!incluirDomingos && d.getUTCDay() === 0) continue;\n\t\tfechas.push(d.toISOString().slice(0, 10));\n\t}\n\treturn fechas;\n}\n\n// ===== src/pipeline.js =====\n/**\n * Union de las piezas: de anuncio en bruto a evento indexable.\n *\n * Se usa igual desde el backfill historico y desde el nodo Code de n8n,\n * para que el corpus historico y el flujo diario apliquen exactamente los\n * mismos criterios.\n */\n\n\n/**\n * @param {object[]} anuncios Salida de extraerAnuncios().\n * @param {{soloCanarias?: boolean}} [opciones]\n * @returns {{eventos: object[], sinCausante: object[], descartados: number}}\n *   eventos: anuncios con causante identificado, listos para indexar.\n *   sinCausante: tienen rastro de herencia pero el nombre no esta en el\n *     titulo (tipico del abintestato, que lo lleva en el cuerpo del PDF).\n *     Requieren lectura del documento; no se descartan.\n */\nfunction procesarAnuncios(anuncios, opciones = {}) {\n\tconst soloCanarias = opciones.soloCanarias !== false;\n\tconst eventos = [];\n\tconst sinCausante = [];\n\tlet descartados = 0;\n\n\tfor (const anuncio of anuncios) {\n\t\tconst texto = `${anuncio.titulo ?? ''} ${anuncio.epigrafe ?? ''} ${anuncio.departamento ?? ''}`;\n\n\t\tif (!tieneRastroHerencia(texto)) {\n\t\t\tdescartados++;\n\t\t\tcontinue;\n\t\t}\n\n\t\tconst geo = localizar(texto);\n\t\tif (soloCanarias && !geo.enCanarias) {\n\t\t\tdescartados++;\n\t\t\tcontinue;\n\t\t}\n\n\t\tconst { tipo, peso, cierre, via } = clasificar(texto);\n\t\tconst causantes = extraerCausantes(texto);\n\n\t\tconst comun = {\n\t\t\tid: anuncio.id,\n\t\t\tfecha: anuncio.fecha,\n\t\t\ttitulo: anuncio.titulo,\n\t\t\tfuente: anuncio.fuente ?? 'BOE',\n\t\t\tdepartamento: anuncio.departamento ?? '',\n\t\t\turl: anuncio.url ?? '',\n\t\t\turlPdf: anuncio.urlPdf ?? '',\n\t\t\ttipo,\n\t\t\tpeso,\n\t\t\tcierre,\n\t\t\tvia,\n\t\t\tprovincia: geo.provincia,\n\t\t\tisla: geo.isla,\n\t\t\tmunicipio: geo.municipio,\n\t\t\tevidenciaGeo: geo.evidencia,\n\t\t};\n\n\t\tif (causantes.length === 0) {\n\t\t\tsinCausante.push(comun);\n\t\t\tcontinue;\n\t\t}\n\n\t\tfor (const c of causantes) {\n\t\t\teventos.push({ ...comun, causante: c.nombre, marcador: c.marcador });\n\t\t}\n\t}\n\n\treturn { eventos, sinCausante, descartados };\n}\n\n// ===== src/persistence.js =====\n/**\n * Detector de persistencia: identifica causantes cuya herencia consta sin\n * aceptar a lo largo de una ventana temporal minima.\n *\n * Fundamento del metodo. No existe registro consultable de herencias no\n * aceptadas, pero si existe prueba publica de lo contrario: cada vez que la\n * Administracion se dirige por edicto a los \"herederos de\" o a la \"herencia\n * yacente de\" una persona, esta acreditando que en esa fecha nadie habia\n * comparecido. Dos apariciones separadas 24 meses o mas, sin evento de cierre\n * entre ellas, son prueba documentada de una no aceptacion sostenida.\n *\n * Por eso la senal fuerte es la VENTANA entre la primera y la ultima\n * aparicion, no la antiguedad de un solo edicto: diez edictos del mismo mes\n * son una sola campana de notificacion, no persistencia.\n */\n\n\nconst MS_MES = 30.436875 * 24 * 60 * 60 * 1000;\n\n/**\n * Plazo tras el cual el ISD puede estar prescrito: 6 meses de plazo de\n * autoliquidacion (art. 67 LGT y normativa del ISD) mas 4 anos de\n * prescripcion (art. 66 LGT). Se cuenta desde el fallecimiento; aqui se\n * aproxima desde la primera aparicion, que es necesariamente posterior,\n * por lo que la estimacion es conservadora.\n */\nconst MESES_PRESCRIPCION_ISD = 54;\n\n/**\n * Tributos cuya gestion NO corresponde a la administracion competente del\n * ISD. Una actuacion sobre ellos no interrumpe la prescripcion del ISD\n * (art. 68 LGT: la interrupcion opera por tributo y administracion).\n */\nconst TRIBUTOS_NO_ISD = /\\bIBI\\b|BIENES\\s+INMUEBLES|PLUSVALIA|IIVTNM|IVTM|BASURA|RESIDUOS|AGUA|IAE/i;\n\n/**\n * Nombre canonico del causante para mostrar: se prefiere la forma natural\n * \"NOMBRE APELLIDOS\" sobre la registral \"APELLIDOS, NOMBRE\" y, entre las\n * de igual forma, la mas completa.\n */\nfunction elegirNombre(nombres) {\n\tconst sinComa = nombres.filter((n) => !n.includes(','));\n\tconst candidatos = sinComa.length > 0 ? sinComa : nombres;\n\treturn [...candidatos].sort((a, b) => b.length - a.length)[0];\n}\n\n/**\n * Dato geografico del caso. No todos los edictos nombran el municipio\n * -- alguno solo deja deducir la provincia por la referencia catastral --,\n * asi que el caso se queda con el valor mas especifico visto en cualquiera\n * de sus eventos, y con el mas frecuente si hay discrepancia.\n */\nfunction agregarGeo(eventos) {\n\tconst masFrecuente = (campo) => {\n\t\tconst cuenta = new Map();\n\t\tfor (const ev of eventos) {\n\t\t\tconst valor = ev[campo];\n\t\t\tif (valor) cuenta.set(valor, (cuenta.get(valor) ?? 0) + 1);\n\t\t}\n\t\tlet mejor = '';\n\t\tlet max = 0;\n\t\tfor (const [valor, n] of cuenta) {\n\t\t\tif (n > max) {\n\t\t\t\tmejor = valor;\n\t\t\t\tmax = n;\n\t\t\t}\n\t\t}\n\t\treturn mejor;\n\t};\n\treturn {\n\t\tprovincia: masFrecuente('provincia'),\n\t\tisla: masFrecuente('isla'),\n\t\tmunicipio: masFrecuente('municipio'),\n\t};\n}\n\nfunction mesesEntre(desde, hasta) {\n\treturn (hasta.getTime() - desde.getTime()) / MS_MES;\n}\n\n/**\n * @typedef {object} Evento\n * @property {string} id            Identificador del anuncio (BOE-B-..., o hash).\n * @property {string} fecha         ISO 8601.\n * @property {string} causante      Nombre extraido.\n * @property {string} titulo        Texto del anuncio.\n * @property {string} tipo          Clave de TIPOS.\n * @property {string} [provincia]\n * @property {string} [isla]\n * @property {string} [municipio]\n * @property {string} [fuente]\n * @property {string} [url]\n */\n\n/**\n * Agrupa eventos por causante y evalua la persistencia de cada grupo.\n *\n * @param {Evento[]} eventos\n * @param {{mesesMinimos?: number, ahora?: Date, exigirCierre?: boolean}} [opciones]\n *        mesesMinimos: ventana minima acreditada. Por defecto 24.\n *        exigirCierre: si false, no descarta casos con evento de cierre.\n * @returns {object[]} Casos ordenados por ventana descendente.\n */\nfunction detectarPersistentes(eventos, opciones = {}) {\n\tconst mesesMinimos = opciones.mesesMinimos ?? 24;\n\tconst ahora = opciones.ahora ?? new Date();\n\tconst exigirCierre = opciones.exigirCierre !== false;\n\n\t/** @type {Map<string, {clave: string, nombres: Set<string>, nifs: Set<string>, eventos: Evento[], vistos: Set<string>}>} */\n\tconst grupos = new Map();\n\n\tfor (const ev of eventos) {\n\t\tconst clave = personKey(ev.causante ?? '');\n\t\tif (!clave) continue;\n\t\tconst fecha = new Date(ev.fecha);\n\t\tif (Number.isNaN(fecha.getTime())) continue;\n\n\t\tif (!grupos.has(clave)) {\n\t\t\tgrupos.set(clave, {\n\t\t\t\tclave,\n\t\t\t\tnombres: new Set(),\n\t\t\t\tnifs: new Set(),\n\t\t\t\teventos: [],\n\t\t\t\tvistos: new Set(),\n\t\t\t});\n\t\t}\n\t\tconst g = grupos.get(clave);\n\n\t\t// Dedupe por identificador de anuncio.\n\t\tconst huella = ev.id || `${ev.fecha}|${ev.titulo}`;\n\t\tif (g.vistos.has(huella)) continue;\n\t\tg.vistos.add(huella);\n\n\t\tg.nombres.add(ev.causante);\n\t\tconst nif = nifFragment(ev.titulo ?? '');\n\t\tif (nif) g.nifs.add(nif);\n\t\tg.eventos.push({ ...ev, _fecha: fecha });\n\t}\n\n\tconst casos = [];\n\n\tfor (const g of grupos.values()) {\n\t\tg.eventos.sort((a, b) => a._fecha - b._fecha);\n\t\tconst primera = g.eventos[0]._fecha;\n\t\tconst ultima = g.eventos[g.eventos.length - 1]._fecha;\n\n\t\tconst eventosCierre = g.eventos.filter((e) => TIPOS[e.tipo]?.cierre);\n\t\tif (exigirCierre && eventosCierre.length > 0) continue;\n\n\t\tconst ventanaMeses = mesesEntre(primera, ultima);\n\t\tconst mesesDesdePrimera = mesesEntre(primera, ahora);\n\t\tif (ventanaMeses < mesesMinimos) continue;\n\n\t\tconst anios = new Set(g.eventos.map((e) => e._fecha.getUTCFullYear()));\n\t\tconst tipos = [...new Set(g.eventos.map((e) => e.tipo))];\n\t\tconst pesoMax = Math.max(...g.eventos.map((e) => TIPOS[e.tipo]?.peso ?? 0.3));\n\n\t\t// Solo actos de administraciones ajenas al ISD dejan corriendo su\n\t\t// prescripcion; si hay actos del Estado o de la CCAA, no se afirma nada.\n\t\tconst soloTributosLocales = g.eventos.every((e) =>\n\t\t\tTRIBUTOS_NO_ISD.test(e.titulo ?? ''),\n\t\t);\n\n\t\tconst ultimoEvento = g.eventos[g.eventos.length - 1];\n\t\tconst geo = agregarGeo(g.eventos);\n\n\t\tcasos.push({\n\t\t\tclave: g.clave,\n\t\t\tcausante: elegirNombre([...g.nombres]),\n\t\t\tnombresVistos: [...g.nombres],\n\t\t\tnifFragmentos: [...g.nifs],\n\t\t\tprimeraAparicion: primera.toISOString().slice(0, 10),\n\t\t\tultimaAparicion: ultima.toISOString().slice(0, 10),\n\t\t\tventanaMeses: Math.round(ventanaMeses),\n\t\t\tmesesDesdePrimera: Math.round(mesesDesdePrimera),\n\t\t\tnumEventos: g.eventos.length,\n\t\t\taniosDistintos: anios.size,\n\t\t\ttipos,\n\t\t\tpesoMax,\n\t\t\tprovincia: geo.provincia,\n\t\t\tisla: geo.isla,\n\t\t\tmunicipio: geo.municipio,\n\t\t\tviaSugerida: TIPOS[ultimoEvento.tipo]?.via ?? '',\n\t\t\trevisarPrescripcionISD:\n\t\t\t\tmesesDesdePrimera >= MESES_PRESCRIPCION_ISD && soloTributosLocales,\n\t\t\teventos: g.eventos.map(({ _fecha, ...resto }) => resto),\n\t\t});\n\t}\n\n\treturn casos.sort((a, b) => b.ventanaMeses - a.ventanaMeses);\n}\n\n// ===== src/score.js =====\n/**\n * Priorizacion de casos. La puntuacion ordena el trabajo del despacho;\n * no sustituye la due diligence, que exige nota simple e inspeccion.\n */\n\n/**\n * @param {object} caso Salida de detectarPersistentes().\n * @returns {{puntos: number, motivos: string[]}}\n */\nfunction puntuar(caso) {\n\tconst motivos = [];\n\tlet puntos = 0;\n\n\t// Certeza del acto administrativo de mayor peso.\n\tpuntos += caso.pesoMax * 30;\n\tmotivos.push(`certeza del acto: +${(caso.pesoMax * 30).toFixed(0)}`);\n\n\t// Ventana acreditada de no aceptacion, saturada a 96 meses.\n\tconst ventana = Math.min(caso.ventanaMeses, 96) / 96;\n\tpuntos += ventana * 25;\n\tmotivos.push(`ventana de ${caso.ventanaMeses} meses: +${(ventana * 25).toFixed(0)}`);\n\n\t// Anos distintos: separa persistencia real de campana puntual.\n\tconst anios = Math.min(caso.aniosDistintos, 5) / 5;\n\tpuntos += anios * 20;\n\tmotivos.push(`${caso.aniosDistintos} anos distintos: +${(anios * 20).toFixed(0)}`);\n\n\t// Expediente del Estado: certeza maxima de que nadie comparecio.\n\tif (caso.tipos.includes('ABINTESTATO_INCOACION')) {\n\t\tpuntos += 15;\n\t\tmotivos.push('expediente de abintestato del Estado: +15');\n\t}\n\n\t// Un inmueble ya identificado ahorra la fase mas costosa.\n\tif (caso.tipos.some((t) => t === 'SUBASTA' || t === 'EMBARGO')) {\n\t\tpuntos += 10;\n\t\tmotivos.push('inmueble ya identificado y trabado: +10');\n\t}\n\n\t// Municipio concreto frente a mera provincia.\n\tif (caso.municipio) {\n\t\tpuntos += 5;\n\t\tmotivos.push(`municipio identificado (${caso.municipio}): +5`);\n\t}\n\n\t// NIF parcial: permite desambiguar homonimos ante el registro.\n\tif (caso.nifFragmentos.length === 1) {\n\t\tpuntos += 5;\n\t\tmotivos.push('fragmento de NIF unico: +5');\n\t}\n\n\tif (caso.revisarPrescripcionISD) {\n\t\tmotivos.push('revisar posible prescripcion del ISD (no puntua)');\n\t}\n\n\t// Homonimia: varios NIF bajo la misma clave de nombre.\n\tif (caso.nifFragmentos.length > 1) {\n\t\tpuntos -= 10;\n\t\tmotivos.push('posible homonimia, varios NIF: -10');\n\t}\n\n\treturn { puntos: Math.round(Math.max(0, Math.min(100, puntos))), motivos };\n}\n\n// ---------------------------------------------------------------------------\n// Ventana minima de no aceptacion acreditada, en meses. Este es el parametro\n// que el despacho ajusta: 24 es el umbral pedido; subirlo reduce el volumen y\n// eleva la certeza. A partir de 54 meses conviene revisar tambien la posible\n// prescripcion del ISD (art. 66 y 67 LGT).\n// ---------------------------------------------------------------------------\nconst MESES_MINIMOS = 24;\n\nconst eventos = $input.all().map((i) => i.json).map((e) => ({\n  id: e.id,\n  fecha: typeof e.fecha === 'string' ? e.fecha : new Date(e.fecha).toISOString().slice(0, 10),\n  causante: e.causante,\n  titulo: e.titulo,\n  tipo: e.tipo,\n  provincia: e.provincia,\n  isla: e.isla,\n  municipio: e.municipio,\n  fuente: e.fuente,\n  url: e.url,\n}));\n\nconst casos = detectarPersistentes(eventos, { mesesMinimos: MESES_MINIMOS });\n\nconsole.log(`${eventos.length} eventos en corpus | ${casos.length} casos >= ${MESES_MINIMOS} meses`);\n\nreturn casos.map((c) => {\n  const { puntos, motivos } = puntuar(c);\n  return {\n    json: {\n      clave: c.clave,\n      causante: c.causante,\n      nombres_vistos: c.nombresVistos,\n      nif_fragmentos: c.nifFragmentos,\n      primera_aparicion: c.primeraAparicion,\n      ultima_aparicion: c.ultimaAparicion,\n      ventana_meses: c.ventanaMeses,\n      meses_desde_primera: c.mesesDesdePrimera,\n      num_eventos: c.numEventos,\n      anios_distintos: c.aniosDistintos,\n      tipos: c.tipos,\n      provincia: c.provincia,\n      isla: c.isla,\n      municipio: c.municipio,\n      via_sugerida: c.viaSugerida,\n      revisar_prescripcion_isd: c.revisarPrescripcionISD,\n      puntos,\n      motivos,\n    },\n  };\n});\n"
+      },
+      "id": "detectar-persistentes",
+      "name": "Detectar persistentes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        200
+      ],
+      "notes": "Generado por bin/build-workflow.mjs desde src/. Ajusta MESES_MINIMOS aqui."
+    },
+    {
+      "parameters": {
+        "operation": "upsert",
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "caso"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "matchingColumns": [
+            "clave"
+          ],
+          "value": {}
+        },
+        "options": {}
+      },
+      "id": "guardar-casos",
+      "name": "Guardar casos",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1200,
+        200
+      ],
+      "alwaysOutputData": true,
+      "notes": "Upsert por clave: preserva estado y notas del expediente entre ejecuciones."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.puntos }}",
+              "rightValue": 60,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "solo-prioritarios",
+      "name": "Solo prioritarios",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        1400,
+        200
+      ],
+      "notes": "Umbral de aviso. Bajalo para ver mas volumen durante la calibracion."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Informe para el despacho. Sustituye este nodo por un Email, Telegram o\n// Slack cuando tengas credenciales configuradas; el texto ya viene montado.\n\nconst casos = $input.all().map((i) => i.json);\n\nif (casos.length === 0) {\n  return [{ json: { hayNovedades: false, asunto: 'Sin casos nuevos que superen el umbral', cuerpo: '' } }];\n}\n\nconst lineas = casos.map((c, i) =>\n  [\n    `${i + 1}. [${c.puntos}] ${c.causante}`,\n    `   ${c.municipio || c.isla || c.provincia || 'ubicacion por determinar'}`,\n    `   sin aceptar desde ${c.primera_aparicion} hasta ${c.ultima_aparicion} (${c.ventana_meses} meses, ${c.anios_distintos} anos distintos)`,\n    `   actos: ${(c.tipos || []).join(', ')}`,\n    `   via: ${c.via_sugerida}`,\n    c.revisar_prescripcion_isd ? '   >> revisar posible prescripcion del ISD' : null,\n  ].filter(Boolean).join('\\n')\n);\n\nconst cuerpo = [\n  `${casos.length} caso(s) con no aceptacion acreditada sobre el umbral.`,\n  '',\n  ...lineas,\n  '',\n  'Recordatorio: ningun dato de este informe acredita titularidad. Antes de',\n  'cualquier contacto hace falta nota simple con interes legitimo acreditado',\n  '(art. 222.6 LH) y la informacion al interesado del art. 14 RGPD.',\n].join('\\n');\n\nreturn [{ json: { hayNovedades: true, asunto: `Herencias sin aceptar en Canarias: ${casos.length} caso(s)`, cuerpo } }];\n"
+      },
+      "id": "informe",
+      "name": "Informe",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1600,
+        200
+      ],
+      "notes": "Conecta aqui un nodo Email, Telegram o Slack."
+    }
+  ],
+  "connections": {
+    "Cada dia 07:00": {
+      "main": [
+        [
+          {
+            "node": "Fechas a consultar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fechas a consultar": {
+      "main": [
+        [
+          {
+            "node": "Sumario BOE",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sumario BOE": {
+      "main": [
+        [
+          {
+            "node": "Procesar anuncios",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Procesar anuncios": {
+      "main": [
+        [
+          {
+            "node": "Separar destino",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Separar destino": {
+      "main": [
+        [
+          {
+            "node": "Guardar eventos",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Guardar sin causante",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guardar eventos": {
+      "main": [
+        [
+          {
+            "node": "Leer corpus completo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Leer corpus completo": {
+      "main": [
+        [
+          {
+            "node": "Detectar persistentes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Detectar persistentes": {
+      "main": [
+        [
+          {
+            "node": "Guardar casos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guardar casos": {
+      "main": [
+        [
+          {
+            "node": "Solo prioritarios",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Solo prioritarios": {
+      "main": [
+        [
+          {
+            "node": "Informe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "timezone": "Atlantic/Canary"
+  },
+  "pinData": {},
+  "meta": {
+    "instanceId": "herencias-canarias"
+  },
+  "tags": []
+}

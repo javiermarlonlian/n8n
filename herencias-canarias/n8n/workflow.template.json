@@ -1,0 +1,465 @@
+{
+  "name": "Herencias sin aceptar - Canarias",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7 * * *"
+            }
+          ]
+        }
+      },
+      "id": "cada-dia-07:00",
+      "name": "Cada dia 07:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -460,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Ventana de recaptura. El BOE puede incorporar un anuncio con retraso y la\n// insercion es idempotente (ON CONFLICT DO NOTHING), asi que releer unos dias\n// atras no duplica nada y cierra huecos si el flujo estuvo caido.\nconst DIAS_ATRAS = 4;\n\nconst fechas = [];\nfor (let i = 0; i < DIAS_ATRAS; i++) {\n  const d = new Date();\n  d.setUTCHours(0, 0, 0, 0);\n  d.setUTCDate(d.getUTCDate() - i);\n  if (d.getUTCDay() === 0) continue; // el BOE no publica sumario en domingo\n  const iso = d.toISOString().slice(0, 10);\n  fechas.push({ json: { fecha: iso, fechaBoe: iso.replaceAll('-', '') } });\n}\n\nreturn fechas;\n"
+      },
+      "id": "fechas-a-consultar",
+      "name": "Fechas a consultar",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -260,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://www.boe.es/datosabiertos/api/boe/sumario/{{ $json.fechaBoe }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          },
+          "timeout": 30000,
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1200
+            }
+          }
+        }
+      },
+      "id": "sumario-boe",
+      "name": "Sumario BOE",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -60,
+        300
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "notes": "Pausa de 1,2 s entre peticiones: el BOE sirve estos datos gratis."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "__LIB__\n\n// ---------------------------------------------------------------------------\n// De sumario del BOE a eventos indexables.\n//\n// El nodo HTTP corre una vez por fecha y, con \"Always Output Data\" y\n// \"Continue on Error\" activos, emite un item incluso el dia que falla. Eso\n// mantiene alineados sus items con los del nodo de fechas, que es como se\n// recupera la fecha de cada sumario.\n// ---------------------------------------------------------------------------\n\nfunction fechaDelSumario(json, respaldo) {\n  const meta = json?.data?.sumario?.metadatos?.fecha_publicacion;\n  if (typeof meta === 'string' && /^\\d{8}$/.test(meta)) return aFechaIso(meta);\n  return respaldo;\n}\n\nconst fechasPedidas = $('Fechas a consultar').all();\nconst entradas = $input.all();\nconst anuncios = [];\n\nfor (let i = 0; i < entradas.length; i++) {\n  const cuerpo = entradas[i].json;\n  const respaldo = fechasPedidas[i]?.json?.fecha;\n  if (!respaldo) continue;\n  anuncios.push(...extraerAnuncios(cuerpo, fechaDelSumario(cuerpo, respaldo)));\n}\n\nconst { eventos, sinCausante, descartados } = procesarAnuncios(anuncios);\n\nconsole.log(\n  `${anuncios.length} anuncios leidos | ${eventos.length} eventos | ` +\n  `${sinCausante.length} sin causante | ${descartados} descartados`\n);\n\nreturn [\n  ...eventos.map((e) => ({\n    json: {\n      destino: 'evento',\n      id: e.id,\n      fecha: e.fecha,\n      fuente: e.fuente,\n      titulo: e.titulo,\n      departamento: e.departamento,\n      url: e.url,\n      url_pdf: e.urlPdf,\n      tipo: e.tipo,\n      peso: e.peso,\n      cierre: e.cierre,\n      causante: e.causante,\n      clave_causante: personKey(e.causante),\n      marcador: e.marcador,\n      provincia: e.provincia,\n      isla: e.isla,\n      municipio: e.municipio,\n      evidencia_geo: e.evidenciaGeo,\n    },\n  })),\n  ...sinCausante.map((e) => ({\n    json: {\n      destino: 'sin_causante',\n      id: e.id,\n      fecha: e.fecha,\n      titulo: e.titulo,\n      tipo: e.tipo,\n      url: e.url,\n      url_pdf: e.urlPdf,\n      provincia: e.provincia,\n      isla: e.isla,\n      municipio: e.municipio,\n    },\n  })),\n];\n"
+      },
+      "id": "procesar-anuncios",
+      "name": "Procesar anuncios",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        160,
+        300
+      ],
+      "notes": "Generado por bin/build-workflow.mjs desde src/. No editar a mano."
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.destino }}",
+                    "rightValue": "evento",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "evento"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.destino }}",
+                    "rightValue": "sin_causante",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "sin_causante"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "separar-destino",
+      "name": "Separar destino",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        360,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "evento"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "matchingColumns": [
+            "id"
+          ],
+          "value": {}
+        },
+        "options": {
+          "skipOnConflict": true
+        }
+      },
+      "id": "guardar-eventos",
+      "name": "Guardar eventos",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        580,
+        200
+      ],
+      "alwaysOutputData": true,
+      "notes": "skipOnConflict hace idempotente la recaptura de dias anteriores."
+    },
+    {
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "evento_sin_causante"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "matchingColumns": [
+            "id"
+          ],
+          "value": {}
+        },
+        "options": {
+          "skipOnConflict": true
+        }
+      },
+      "id": "guardar-sin-causante",
+      "name": "Guardar sin causante",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        580,
+        420
+      ],
+      "alwaysOutputData": true,
+      "notes": "Abintestatos y similares: el causante esta en el PDF, no en el titulo. Revision manual."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, fecha::text AS fecha, causante, titulo, tipo,\n       provincia, isla, municipio, fuente, url\nFROM evento\nORDER BY fecha;",
+        "options": {}
+      },
+      "id": "leer-corpus-completo",
+      "name": "Leer corpus completo",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        800,
+        200
+      ],
+      "notes": "La ventana de no aceptacion solo se mide sobre la historia acumulada."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "__LIB__\n\n// ---------------------------------------------------------------------------\n// Ventana minima de no aceptacion acreditada, en meses. Este es el parametro\n// que el despacho ajusta: 24 es el umbral pedido; subirlo reduce el volumen y\n// eleva la certeza. A partir de 54 meses conviene revisar tambien la posible\n// prescripcion del ISD (art. 66 y 67 LGT).\n// ---------------------------------------------------------------------------\nconst MESES_MINIMOS = 24;\n\nconst eventos = $input.all().map((i) => i.json).map((e) => ({\n  id: e.id,\n  fecha: typeof e.fecha === 'string' ? e.fecha : new Date(e.fecha).toISOString().slice(0, 10),\n  causante: e.causante,\n  titulo: e.titulo,\n  tipo: e.tipo,\n  provincia: e.provincia,\n  isla: e.isla,\n  municipio: e.municipio,\n  fuente: e.fuente,\n  url: e.url,\n}));\n\nconst casos = detectarPersistentes(eventos, { mesesMinimos: MESES_MINIMOS });\n\nconsole.log(`${eventos.length} eventos en corpus | ${casos.length} casos >= ${MESES_MINIMOS} meses`);\n\nreturn casos.map((c) => {\n  const { puntos, motivos } = puntuar(c);\n  return {\n    json: {\n      clave: c.clave,\n      causante: c.causante,\n      nombres_vistos: c.nombresVistos,\n      nif_fragmentos: c.nifFragmentos,\n      primera_aparicion: c.primeraAparicion,\n      ultima_aparicion: c.ultimaAparicion,\n      ventana_meses: c.ventanaMeses,\n      meses_desde_primera: c.mesesDesdePrimera,\n      num_eventos: c.numEventos,\n      anios_distintos: c.aniosDistintos,\n      tipos: c.tipos,\n      provincia: c.provincia,\n      isla: c.isla,\n      municipio: c.municipio,\n      via_sugerida: c.viaSugerida,\n      revisar_prescripcion_isd: c.revisarPrescripcionISD,\n      puntos,\n      motivos,\n    },\n  };\n});\n"
+      },
+      "id": "detectar-persistentes",
+      "name": "Detectar persistentes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        200
+      ],
+      "notes": "Generado por bin/build-workflow.mjs desde src/. Ajusta MESES_MINIMOS aqui."
+    },
+    {
+      "parameters": {
+        "operation": "upsert",
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "caso"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "matchingColumns": [
+            "clave"
+          ],
+          "value": {}
+        },
+        "options": {}
+      },
+      "id": "guardar-casos",
+      "name": "Guardar casos",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1200,
+        200
+      ],
+      "alwaysOutputData": true,
+      "notes": "Upsert por clave: preserva estado y notas del expediente entre ejecuciones."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.puntos }}",
+              "rightValue": 60,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "solo-prioritarios",
+      "name": "Solo prioritarios",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        1400,
+        200
+      ],
+      "notes": "Umbral de aviso. Bajalo para ver mas volumen durante la calibracion."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Informe para el despacho. Sustituye este nodo por un Email, Telegram o\n// Slack cuando tengas credenciales configuradas; el texto ya viene montado.\n\nconst casos = $input.all().map((i) => i.json);\n\nif (casos.length === 0) {\n  return [{ json: { hayNovedades: false, asunto: 'Sin casos nuevos que superen el umbral', cuerpo: '' } }];\n}\n\nconst lineas = casos.map((c, i) =>\n  [\n    `${i + 1}. [${c.puntos}] ${c.causante}`,\n    `   ${c.municipio || c.isla || c.provincia || 'ubicacion por determinar'}`,\n    `   sin aceptar desde ${c.primera_aparicion} hasta ${c.ultima_aparicion} (${c.ventana_meses} meses, ${c.anios_distintos} anos distintos)`,\n    `   actos: ${(c.tipos || []).join(', ')}`,\n    `   via: ${c.via_sugerida}`,\n    c.revisar_prescripcion_isd ? '   >> revisar posible prescripcion del ISD' : null,\n  ].filter(Boolean).join('\\n')\n);\n\nconst cuerpo = [\n  `${casos.length} caso(s) con no aceptacion acreditada sobre el umbral.`,\n  '',\n  ...lineas,\n  '',\n  'Recordatorio: ningun dato de este informe acredita titularidad. Antes de',\n  'cualquier contacto hace falta nota simple con interes legitimo acreditado',\n  '(art. 222.6 LH) y la informacion al interesado del art. 14 RGPD.',\n].join('\\n');\n\nreturn [{ json: { hayNovedades: true, asunto: `Herencias sin aceptar en Canarias: ${casos.length} caso(s)`, cuerpo } }];\n"
+      },
+      "id": "informe",
+      "name": "Informe",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1600,
+        200
+      ],
+      "notes": "Conecta aqui un nodo Email, Telegram o Slack."
+    }
+  ],
+  "connections": {
+    "Cada dia 07:00": {
+      "main": [
+        [
+          {
+            "node": "Fechas a consultar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fechas a consultar": {
+      "main": [
+        [
+          {
+            "node": "Sumario BOE",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sumario BOE": {
+      "main": [
+        [
+          {
+            "node": "Procesar anuncios",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Procesar anuncios": {
+      "main": [
+        [
+          {
+            "node": "Separar destino",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Separar destino": {
+      "main": [
+        [
+          {
+            "node": "Guardar eventos",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Guardar sin causante",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guardar eventos": {
+      "main": [
+        [
+          {
+            "node": "Leer corpus completo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Leer corpus completo": {
+      "main": [
+        [
+          {
+            "node": "Detectar persistentes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Detectar persistentes": {
+      "main": [
+        [
+          {
+            "node": "Guardar casos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guardar casos": {
+      "main": [
+        [
+          {
+            "node": "Solo prioritarios",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Solo prioritarios": {
+      "main": [
+        [
+          {
+            "node": "Informe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "timezone": "Atlantic/Canary"
+  },
+  "pinData": {},
+  "meta": {
+    "instanceId": "herencias-canarias"
+  },
+  "tags": []
+}

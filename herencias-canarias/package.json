@@ -1,0 +1,12 @@
+{
+  "name": "herencias-canarias",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Deteccion de herencias sin aceptar en Canarias a partir de boletines oficiales",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "backfill": "node bin/backfill.mjs",
+    "build:workflow": "node bin/build-workflow.mjs"
+  }
+}

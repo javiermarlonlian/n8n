@@ -70,9 +70,14 @@ CREATE TABLE IF NOT EXISTS caso (
 	motivos                  TEXT[] NOT NULL DEFAULT '{}',
 
 	-- Gestion del expediente por el despacho.
+	-- Fases del protocolo de adquisicion; ver PROTOCOLO.md y src/protocolo.js,
+	-- que comparten estos valores. 'seguimiento_subasta' es la via del
+	-- escenario sin herederos, donde hereda el Estado y solo cabe pujar.
 	estado        TEXT NOT NULL DEFAULT 'nuevo'
-		CHECK (estado IN ('nuevo','en_estudio','nota_simple_pedida','descartado',
-		                  'contacto_iniciado','en_negociacion','cerrado')),
+		CHECK (estado IN ('nuevo','verificacion_registral','identificacion_sucesoria',
+		                  'titulo_sucesorio','valoracion','contacto_heredero',
+		                  'requerimiento_1005','escritura','liquidacion_fiscal',
+		                  'inscripcion','cerrado','seguimiento_subasta','descartado')),
 	notas         TEXT,
 	actualizado_en TIMESTAMPTZ NOT NULL DEFAULT now()
 );

@@ -140,3 +140,32 @@ test('la valoracion no inventa pasivo ausente', () => {
 	const v = valorar({ valorInmueble: 100000 });
 	assert.equal(v.pasivoTotal, 0);
 });
+
+test('el expediente dice que toca hacer segun el estado del caso', async () => {
+	const d = construirDossier({ ...caso, estado: 'verificacion_registral' }, abintestato, {
+		ahora: AHORA,
+	});
+	assert.equal(d.protocolo.fase.estado, 'verificacion_registral');
+	assert.equal(d.protocolo.siguiente.estado, 'identificacion_sucesoria');
+
+	const { dossierAMarkdown } = await import('../src/dossier-markdown.js');
+	const md = dossierAMarkdown(d);
+	assert.match(md, /## Que toca hacer ahora/);
+	assert.match(md, /Verificacion registral/);
+	assert.match(md, /- \[ \] /, 'debe emitir casillas accionables');
+});
+
+test('un caso sin herederos recibe el protocolo de subasta', () => {
+	const d = construirDossier(
+		{ ...caso, tipos: ['ABINTESTATO_INCOACION'], estado: 'nuevo' },
+		abintestato,
+		{ ahora: AHORA },
+	);
+	assert.equal(d.protocolo.via, 'subasta');
+	assert.match(d.protocolo.fase.nombre, /Comparecencia/);
+});
+
+test('un caso cerrado no propone pasos', () => {
+	const d = construirDossier({ ...caso, estado: 'cerrado' }, abintestato, { ahora: AHORA });
+	assert.equal(d.protocolo.terminado, true);
+});

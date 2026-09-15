@@ -33,6 +33,7 @@ const MODULOS = [
 	'html-a-texto.js',
 	'abintestato.js',
 	'plazos.js',
+	'protocolo.js',
 	'dossier.js',
 ];
 

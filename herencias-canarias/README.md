@@ -225,6 +225,28 @@ y II. Confírmalo siempre con tu asesor: es una señal, no un dictamen.
 En el lado del comprador: **ITP del 6,5%** (tipo general en Canarias) más AJD
 del 0,75%, con tipos reducidos según perfil y destino del inmueble.
 
+## Del caso a la compra
+
+`PROTOCOLO.md` es el procedimiento operativo: once fases, con quién actúa, qué
+documento produce cada una y qué condición hay que cumplir para pasar a la
+siguiente. Los estados coinciden con `caso.estado` en la base de datos y con
+`src/protocolo.js`, de modo que **el expediente de cada caso dice siempre qué
+toca hacer ahora** y quién lo hace.
+
+Incluye las cinco preguntas que hay que llevar a la primera reunión con el
+abogado y el notario. La primera condiciona el modelo entero: la declaración de
+herederos la instan los llamados a la herencia, no el comprador, así que sin un
+heredero dispuesto a comparecer no hay título sucesorio y no hay nada que
+comprar.
+
+Tres restricciones estructurales que el protocolo hace explícitas:
+
+- el título sucesorio depende de la voluntad de un heredero (art. 55 Ley del
+  Notariado);
+- el Registro no inscribe sin acreditar la presentación del ISD (art. 254 LH),
+  **también cuando está prescrito**: se presenta y se alega la prescripción;
+- en subasta, las cargas **anteriores** no se extinguen con la adjudicación.
+
 ## Puesta en marcha
 
 ```bash
@@ -294,6 +316,7 @@ src/fechas-es.js       Fechas en castellano administrativo
 src/abintestato.js     Causante, FECHA DE FALLECIMIENTO, domicilio, expediente
 src/plazos.js          Plazos anclados en el fallecimiento (ISD, usucapión)
 src/dossier.js         Diligencias, opciones del heredero y valoración
+src/protocolo.js       Fases de la adquisición, actores y puertas de fase
 src/dossier-markdown.js Presentación del expediente
 bin/backfill.mjs       Corpus histórico con caché en disco
 bin/dossier.mjs        Genera los expedientes en Markdown
@@ -301,13 +324,14 @@ bin/build-workflow.mjs Inyecta src/ en los nodos Code del workflow
 n8n/                   Plantilla y workflow generado (15 nodos)
 plantillas/            Borradores de los tres documentos legales
 schema.sql             Postgres: eventos, abintestatos, casos y traza RGPD
-test/                  62 tests (node:test, sin dependencias)
+PROTOCOLO.md           Procedimiento operativo de adquisición
+test/                  76 tests (node:test, sin dependencias)
 ```
 
 `src/` es la única fuente de verdad. Los nodos Code del workflow se generan:
 
 ```bash
-npm test               # 62 tests
+npm test               # 76 tests
 npm run build:workflow # regenera n8n/workflow-herencias-canarias.json
 ```
 

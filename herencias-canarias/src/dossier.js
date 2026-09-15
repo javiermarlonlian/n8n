@@ -12,6 +12,7 @@
 
 import { calcularPlazos } from './plazos.js';
 import { TIPOS } from './classify.js';
+import { siguientePaso } from './protocolo.js';
 
 /**
  * Diligencias que no se pueden automatizar. El acceso a cada una esta
@@ -243,7 +244,9 @@ export function valorar(p) {
  *
  * @param {object} caso        Salida de detectarPersistentes() mas puntuar().
  * @param {object} [abintestato] Salida de leerAbintestato(), si la hay.
- * @param {{ahora?: Date, mesesCriterio?: number}} [opciones]
+ * @param {{ahora?: Date, mesesCriterio?: number, estado?: string}} [opciones]
+ *        estado: valor de caso.estado, para situar el expediente en el
+ *        protocolo y decir que toca hacer. Por defecto 'nuevo'.
  */
 export function construirDossier(caso, abintestato = null, opciones = {}) {
 	const fechaFallecimiento = abintestato?.fechaFallecimiento ?? '';
@@ -267,6 +270,11 @@ export function construirDossier(caso, abintestato = null, opciones = {}) {
 		.sort((a, b) => b.peso - a.peso)[0]?.t;
 
 	const sinHerederos = (caso.tipos ?? []).some((t) => t.startsWith('ABINTESTATO'));
+	const escenario = sinHerederos
+		? 'sin_herederos_conocidos'
+		: 'herederos_que_no_aceptan';
+
+	const paso = siguientePaso(caso.estado ?? opciones.estado ?? 'nuevo', escenario);
 
 	return {
 		clave: caso.clave,
@@ -298,7 +306,8 @@ export function construirDossier(caso, abintestato = null, opciones = {}) {
 
 		plazos,
 
-		escenario: sinHerederos ? 'sin_herederos_conocidos' : 'herederos_que_no_aceptan',
+		escenario,
+		protocolo: paso,
 
 		via: sinHerederos
 			? {

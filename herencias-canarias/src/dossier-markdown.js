@@ -47,6 +47,36 @@ export function dossierAMarkdown(dossier, valoracion = null) {
 	l.push(d.via.detalle);
 	l.push('');
 
+	if (d.protocolo && !d.protocolo.terminado) {
+		const { fase, siguiente, alternativa } = d.protocolo;
+		l.push('## Que toca hacer ahora');
+		l.push('');
+		l.push(`**Fase ${fase.orden}. ${fase.nombre}** — ${fase.actor}`);
+		l.push('');
+		for (const accion of fase.acciones) l.push(`- [ ] ${accion}`);
+		l.push('');
+		l.push(`**Entregable:** ${fase.entregable}`);
+		l.push('');
+		l.push(`**Para pasar de fase:** ${fase.puerta}`);
+		l.push('');
+		if (fase.coste) l.push(`Coste: ${fase.coste} · Plazo: ${fase.plazo}`);
+		l.push('');
+		if (fase.nota) {
+			l.push(`> ${fase.nota}`);
+			l.push('');
+		}
+		if (siguiente) {
+			l.push(`Despues: **${siguiente.nombre}** (${siguiente.actor}).`);
+			l.push('');
+		}
+		if (alternativa) {
+			l.push(
+				`Si el heredero no responde: **${alternativa.nombre}** — ${alternativa.nota ?? ''}`,
+			);
+			l.push('');
+		}
+	}
+
 	l.push('## Lo que consta en fuente publica');
 	l.push('');
 	const filas = [

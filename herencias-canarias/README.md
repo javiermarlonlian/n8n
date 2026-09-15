@@ -35,6 +35,106 @@ la investigación de fallecimiento y titularidad, y la ha publicado**.
 evento administrativo público  →  causante  →  ventana ≥ 24 meses  →  expediente
 ```
 
+## El ancla: la fecha de fallecimiento
+
+El criterio del negocio es «herencia no reclamada transcurridos N meses desde
+el fallecimiento», y eso exige la fecha de la muerte. El Registro Civil no es
+público, pero hay una vía por la que la Administración **publica el dato por
+imperativo legal**: los anuncios de declaración administrativa de heredero
+abintestato (art. 20 Ley 33/2003 y arts. 7 y ss. del RD 1373/2009) se publican
+gratuitamente en el BOE, y su **cuerpo** contiene:
+
+- el nombre del causante,
+- su **fecha de fallecimiento**,
+- el lugar del fallecimiento y su último domicilio,
+- el número de expediente y la Delegación competente.
+
+El título del anuncio no lleva nada de esto: hay que abrir el documento. Por
+eso el flujo aparta estos anuncios en su propio cubo (`evento_sin_causante`),
+abre el documento y extrae los campos (`src/abintestato.js`). Con la fecha de
+fallecimiento en la mano, `src/plazos.js` calcula:
+
+| Plazo | Base |
+| --- | --- |
+| Meses desde el fallecimiento y si cumple el criterio | — |
+| Fin del plazo de presentación del ISD y su prórroga | art. 67 LGT y normativa del ISD |
+| Prescripción estimada del ISD | art. 66 LGT (4 años) |
+| Prescripción de la plusvalía municipal | ídem |
+| Fechas de usucapión ordinaria y extraordinaria por un tercero | arts. 1957 y 1959 CC |
+| Prescripción de la acción de petición de herencia | 30 años |
+
+Para los casos sin anuncio de abintestato la fecha no consta, y el expediente
+lo dice expresamente: hay que pedir el certificado de defunción. **Medir la
+ventana entre edictos es un indicio; la fecha de fallecimiento es el
+criterio.**
+
+## Los dos escenarios, que no son el mismo negocio
+
+El sistema los separa porque las vías son incompatibles:
+
+**Sin herederos conocidos.** Si no hay herederos hasta el cuarto grado hereda
+la Administración General del Estado por ley (arts. 956-958 CC). **Un
+particular no puede ser adjudicatario**: no existe mecanismo para reclamar una
+herencia vacante. La única vía es seguir el expediente del Estado y pujar
+cuando enajene. La «adjudicación» a un privado solo existe en subasta.
+
+**Herederos que existen y no han aceptado.** Aquí sí hay operación directa, y
+es la mayoritaria. Se localiza a los llamados, se les asesora y se les compran
+sus derechos en escritura pública. El sistema genera para cada caso las cuatro
+opciones que hay que explicarles:
+
+| Opción | Consecuencia |
+| --- | --- |
+| Renuncia (arts. 1008-1009 CC) | No recibe nada, no responde de nada |
+| Aceptación pura y simple (art. 1003 CC) | Responde de las deudas con su patrimonio |
+| **Aceptación a beneficio de inventario (arts. 1010 y ss. CC)** | Responde **solo hasta el valor de la herencia** |
+| **Cesión onerosa de derechos (arts. 1000.1, 1067, 1280.4 CC)** | Vende su posición y cobra |
+
+La tercera es la que resuelve la mayoría de los casos, y casi nadie la conoce:
+el heredero no ha aceptado **por miedo al pasivo**, y el beneficio de
+inventario elimina ese miedo. Ahí está el valor real que se le aporta, y es lo
+que hace la operación defendible.
+
+## El expediente
+
+`bin/dossier.mjs` genera por caso un documento en Markdown que separa tres
+cosas que conviene no mezclar:
+
+1. **lo que consta** en fuente pública, con trazabilidad al anuncio de origen;
+2. **lo que falta**, con la vía legal concreta para pedirlo y quién lo pide —
+   diez diligencias, siete imprescindibles: nota simple, certificado de
+   defunción, últimas voluntades, seguros de fallecimiento, acta de notoriedad
+   de declaración de herederos, certificación catastral, deuda local, deuda de
+   comunidad, inspección física y tasación;
+3. **la valoración**, que descuenta el pasivo y el ITP antes de proponer
+   oferta, y avisa cuando el pasivo absorbe el inmueble.
+
+```bash
+node bin/dossier.mjs --casos data/casos.json --abintestato data/abintestato.json \
+                     --valores data/valores.json --salida data/expedientes
+```
+
+Los importes de la valoración **no se estiman**. En una herencia sin aceptar el
+pasivo es el dato que decide, y adivinarlo produce ofertas que no se sostienen
+ante una tasación. Se aportan en `--valores` conforme los confirme el asesor.
+
+## Plantillas de documentos
+
+En `plantillas/`, borradores para que los adapte el letrado:
+
+1. **`01-solicitud-nota-simple.md`** — solicitud de publicidad formal con
+   acreditación del interés legítimo (arts. 221 y 222.6 LH, art. 332 RH). La
+   finalidad hay que concretarla: la prospección comercial no es interés
+   legítimo y el registrador la deniega.
+2. **`02-requerimiento-art-1005-cc.md`** — datos para el acta notarial de
+   requerimiento de aceptación o repudiación. Incluye la advertencia que hay
+   que trasladar al requerido: el silencio produce aceptación **pura y
+   simple**, con responsabilidad por deudas. Ocultárselo expondría la
+   operación a impugnación.
+3. **`03-carta-primer-contacto.md`** — carta postal con la información del
+   art. 14 RGPD incorporada, la explicación de sus cuatro opciones y la
+   recomendación expresa de que consulte con un abogado propio.
+
 ## Qué detecta y con qué certeza
 
 | Tipo de acto | Peso | Qué acredita |
@@ -73,6 +173,10 @@ Esto importa más que lo anterior. El sistema **no**:
   habilitación;
 - **valora cargas, arrendamientos ni ocupación.** Requieren nota simple e
   inspección física.
+
+Y sobre todo **no permite adquirir una herencia vacante**: sin herederos
+hereda el Estado por ley y un particular no puede ser adjudicatario. Esa vía
+es siempre la subasta.
 
 El flujo termina, por diseño, en una **puerta manual**. A partir de ahí el
 trabajo es del despacho, caso por caso y con interés legítimo acreditado.
@@ -176,25 +280,34 @@ Canarias. Por orden de valor:
 ## Estructura
 
 ```
-src/normalize.js      Normalización y clave de agrupación por nombre
-src/patterns.js       Detección de fórmulas de herencia sin aceptar
-src/geo-canarias.js   88 municipios, 7 islas, 2 provincias
-src/classify.js       Tipo de acto y vía de adquisición aplicable
-src/parse-sumario.js  Lectura del sumario del BOE (tolerante a su esquema)
-src/pipeline.js       Anuncio en bruto → evento indexable
-src/persistence.js    Detector de la ventana ≥ 24 meses
-src/score.js          Priorización de casos
-bin/backfill.mjs      Corpus histórico con caché en disco
+src/tiempo.js          Constantes y aritmética de meses compartidas
+src/normalize.js       Normalización y clave de agrupación por nombre
+src/patterns.js        Detección de fórmulas de herencia sin aceptar
+src/geo-canarias.js    88 municipios, 7 islas, 2 provincias
+src/classify.js        Tipo de acto y vía de adquisición aplicable
+src/parse-sumario.js   Lectura del sumario del BOE (tolerante a su esquema)
+src/pipeline.js        Anuncio en bruto → evento indexable
+src/persistence.js     Detector de la ventana ≥ 24 meses entre edictos
+src/score.js           Priorización de casos
+src/html-a-texto.js    Cuerpo del anuncio desde su HTML
+src/fechas-es.js       Fechas en castellano administrativo
+src/abintestato.js     Causante, FECHA DE FALLECIMIENTO, domicilio, expediente
+src/plazos.js          Plazos anclados en el fallecimiento (ISD, usucapión)
+src/dossier.js         Diligencias, opciones del heredero y valoración
+src/dossier-markdown.js Presentación del expediente
+bin/backfill.mjs       Corpus histórico con caché en disco
+bin/dossier.mjs        Genera los expedientes en Markdown
 bin/build-workflow.mjs Inyecta src/ en los nodos Code del workflow
-n8n/                  Plantilla y workflow generado
-schema.sql            Postgres: eventos, casos y traza RGPD
-test/                 29 tests (node:test, sin dependencias)
+n8n/                   Plantilla y workflow generado (15 nodos)
+plantillas/            Borradores de los tres documentos legales
+schema.sql             Postgres: eventos, abintestatos, casos y traza RGPD
+test/                  62 tests (node:test, sin dependencias)
 ```
 
 `src/` es la única fuente de verdad. Los nodos Code del workflow se generan:
 
 ```bash
-npm test               # 29 tests
+npm test               # 62 tests
 npm run build:workflow # regenera n8n/workflow-herencias-canarias.json
 ```
 

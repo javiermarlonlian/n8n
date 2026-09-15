@@ -331,6 +331,89 @@
         200
       ],
       "notes": "Conecta aqui un nodo Email, Telegram o Slack."
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "options": {
+          "timeout": 30000,
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1200
+            }
+          },
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "text",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "id": "cuerpo-del-anuncio",
+      "name": "Cuerpo del anuncio",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        800,
+        420
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "notes": "Abre el documento del anuncio. El titulo no trae la fecha de fallecimiento."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "__LIB__\n\n// ---------------------------------------------------------------------------\n// Lectura del cuerpo del anuncio.\n//\n// El titulo no trae la fecha de fallecimiento ni el domicilio: hay que abrir\n// el documento. Este nodo recibe el HTML del anuncio, lo pasa a texto y extrae\n// los campos. Es la unica fuente publica de la fecha de fallecimiento, que es\n// el ancla del criterio de negocio y del calculo de plazos del ISD.\n// ---------------------------------------------------------------------------\n\nconst pedidos = $('Separar destino').all();\nconst respuestas = $input.all();\nconst salida = [];\n\nfor (let i = 0; i < respuestas.length; i++) {\n  const html = respuestas[i].json?.data ?? respuestas[i].json?.body ?? '';\n  const origen = pedidos[i]?.json ?? {};\n  if (typeof html !== 'string' || html.length === 0) continue;\n\n  const texto = htmlATexto(html);\n  if (!esAbintestato(texto)) continue;\n\n  const d = leerAbintestato(texto);\n  if (!d.causante) continue; // sin causante no hay con que enlazar el caso\n\n  salida.push({\n    json: {\n      id: origen.id,\n      clave_causante: personKey(d.causante),\n      causante: d.causante,\n      documento: d.documento || null,\n      fecha_fallecimiento: d.fechaFallecimiento || null,\n      lugar_fallecimiento: d.lugarFallecimiento || null,\n      ultimo_domicilio: d.ultimoDomicilio || null,\n      expediente: d.expediente || null,\n      delegacion: d.delegacion || null,\n      fase: d.fase,\n      provincia: d.provincia || origen.provincia || null,\n      isla: d.isla || origen.isla || null,\n      municipio: d.municipio || origen.municipio || null,\n      faltantes: d.faltantes,\n      url: origen.url || null,\n    },\n  });\n}\n\nconsole.log(`${respuestas.length} documentos leidos | ${salida.length} abintestatos con causante`);\n\nreturn salida;\n"
+      },
+      "id": "leer-abintestato",
+      "name": "Leer abintestato",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        420
+      ],
+      "notes": "Generado por bin/build-workflow.mjs desde src/. No editar a mano."
+    },
+    {
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "abintestato"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "matchingColumns": [
+            "id"
+          ],
+          "value": {}
+        },
+        "operation": "upsert",
+        "options": {}
+      },
+      "id": "guardar-abintestato",
+      "name": "Guardar abintestato",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1200,
+        420
+      ],
+      "alwaysOutputData": true,
+      "notes": "Aporta la fecha de fallecimiento, que ninguna otra fuente publica da."
     }
   ],
   "connections": {
@@ -445,6 +528,39 @@
         [
           {
             "node": "Informe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guardar sin causante": {
+      "main": [
+        [
+          {
+            "node": "Cuerpo del anuncio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cuerpo del anuncio": {
+      "main": [
+        [
+          {
+            "node": "Leer abintestato",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Leer abintestato": {
+      "main": [
+        [
+          {
+            "node": "Guardar abintestato",
             "type": "main",
             "index": 0
           }

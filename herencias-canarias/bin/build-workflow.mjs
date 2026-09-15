@@ -20,6 +20,7 @@ const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /** Orden de concatenacion: las dependencias primero. */
 const MODULOS = [
+	'tiempo.js',
 	'normalize.js',
 	'classify.js',
 	'geo-canarias.js',
@@ -28,6 +29,11 @@ const MODULOS = [
 	'pipeline.js',
 	'persistence.js',
 	'score.js',
+	'fechas-es.js',
+	'html-a-texto.js',
+	'abintestato.js',
+	'plazos.js',
+	'dossier.js',
 ];
 
 /** Convierte un modulo ESM en codigo plano para un ambito compartido. */

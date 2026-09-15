@@ -15,9 +15,8 @@
  */
 
 import { personKey, nifFragment } from './normalize.js';
+import { mesesEntre } from './tiempo.js';
 import { TIPOS } from './classify.js';
-
-const MS_MES = 30.436875 * 24 * 60 * 60 * 1000;
 
 /**
  * Plazo tras el cual el ISD puede estar prescrito: 6 meses de plazo de
@@ -74,10 +73,6 @@ function agregarGeo(eventos) {
 		isla: masFrecuente('isla'),
 		municipio: masFrecuente('municipio'),
 	};
-}
-
-function mesesEntre(desde, hasta) {
-	return (hasta.getTime() - desde.getTime()) / MS_MES;
 }
 
 /**

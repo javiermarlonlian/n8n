@@ -102,3 +102,54 @@ SELECT clave, puntos, causante, municipio, isla, provincia,
 FROM caso
 WHERE estado NOT IN ('descartado', 'cerrado')
 ORDER BY puntos DESC, ventana_meses DESC;
+
+-- Datos leidos del cuerpo de los anuncios de abintestato. Es la unica fuente
+-- publica que da la FECHA DE FALLECIMIENTO, ancla del criterio de negocio
+-- (herencia no reclamada transcurridos N meses desde la muerte) y de todo el
+-- calculo de plazos del ISD. El titulo del anuncio no la lleva: hay que abrir
+-- el documento.
+CREATE TABLE IF NOT EXISTS abintestato (
+	id                   TEXT PRIMARY KEY,   -- identificador del anuncio
+	clave_causante       TEXT,               -- enlaza con caso.clave
+	causante             TEXT,
+	documento            TEXT,               -- DNI/NIF tal como lo publica el BOE
+	fecha_fallecimiento  DATE,
+	lugar_fallecimiento  TEXT,
+	ultimo_domicilio     TEXT,
+	expediente           TEXT,
+	delegacion           TEXT,
+	fase                 TEXT CHECK (fase IN ('incoacion','resolucion','indeterminada')),
+	provincia            TEXT,
+	isla                 TEXT,
+	municipio            TEXT,
+	faltantes            TEXT[] NOT NULL DEFAULT '{}',
+	url                  TEXT,
+	capturado_en         TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS abintestato_clave_idx ON abintestato (clave_causante);
+CREATE INDEX IF NOT EXISTS abintestato_defuncion_idx ON abintestato (fecha_fallecimiento);
+
+-- Casos con fecha de fallecimiento conocida y el criterio ya aplicado.
+-- 24 meses es el umbral de la cartera; cambialo aqui y en el nodo
+-- "Detectar persistentes" a la vez.
+CREATE OR REPLACE VIEW caso_con_fallecimiento AS
+SELECT c.clave,
+       c.puntos,
+       c.causante,
+       a.fecha_fallecimiento,
+       (CURRENT_DATE - a.fecha_fallecimiento) / 30 AS meses_desde_fallecimiento,
+       ((CURRENT_DATE - a.fecha_fallecimiento) / 30) >= 24 AS cumple_criterio,
+       a.fase,
+       a.expediente,
+       COALESCE(c.municipio, a.municipio) AS municipio,
+       COALESCE(c.isla, a.isla)           AS isla,
+       COALESCE(c.provincia, a.provincia) AS provincia,
+       a.ultimo_domicilio,
+       c.ventana_meses,
+       c.via_sugerida,
+       c.estado
+FROM caso c
+JOIN abintestato a ON a.clave_causante = c.clave
+WHERE c.estado NOT IN ('descartado', 'cerrado')
+ORDER BY cumple_criterio DESC, c.puntos DESC;
